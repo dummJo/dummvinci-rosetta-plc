@@ -5,6 +5,7 @@ const controller = document.querySelector("#controller");
 const connection = document.querySelector("#connection");
 const tags = document.querySelector("#tags");
 const timestamp = document.querySelector("#timestamp");
+const attribution = document.querySelector("#attribution");
 const form = document.querySelector("#auth");
 const tokenInput = document.querySelector("#token");
 
@@ -28,6 +29,8 @@ function buildCards(config) {
   title.textContent = config.title;
   document.title = config.title;
   controller.textContent = config.controller;
+  attribution.textContent = config.generated_by ?? "";
+  attribution.hidden = !attribution.textContent;
   cards = new Map();
   tags.replaceChildren();
   for (const item of config.widgets) {

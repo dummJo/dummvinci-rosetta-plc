@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from .analysis.semantics import _safety_category
+from .branding import DRAFT_HEADER, GENERATOR
 
 Vendor = Literal["abb", "siemens", "rockwell"]
 Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")]
@@ -135,9 +136,10 @@ def parse_body(project: Project, tags: dict[str, Tag]):
     assigned = set()
     rules = []
     for line_no, line in enumerate(project.body.splitlines(), start=1):
-        if not line.strip():
+        line = line.strip()
+        if not line or (line_no == 1 and line == DRAFT_HEADER):
             continue
-        match = STATEMENT.fullmatch(line.strip())
+        match = STATEMENT.fullmatch(line)
         if not match:
             raise EngineeringError(f"Line {line_no}: unsupported statement; expected one simple assignment.")
         try:
@@ -210,7 +212,7 @@ def build_display(display: Display, tags: dict[str, Tag]) -> tuple[str, str]:
     widgets = []
     bindings = io.StringIO(newline="")
     rows = csv.writer(bindings, lineterminator="\n")
-    rows.writerow(["controller", "alias", "program_tag", "type"])
+    rows.writerow(["controller", "alias", "program_tag", "type", "generated_by"])
     seen = set()
     for widget in display.widgets:
         tag = tags.get(widget.tag.casefold())
@@ -222,9 +224,9 @@ def build_display(display: Display, tags: dict[str, Tag]) -> tuple[str, str]:
             raise EngineeringError(f"Boolean alarm requires BOOL: {tag.name}")
         seen.add(widget.alias)
         widgets.append(widget.model_dump(exclude={"tag"}, exclude_none=True))
-        rows.writerow([display.controller, widget.alias, tag.name, tag.type])
+        rows.writerow([display.controller, widget.alias, tag.name, tag.type, GENERATOR])
     manifest = {"schema_version": 1, "controller": display.controller,
-                "title": display.title, "widgets": widgets}
+                "title": display.title, "widgets": widgets, "generated_by": GENERATOR}
     return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", bindings.getvalue()
 
 
@@ -235,11 +237,12 @@ def build_project(project: Project) -> dict[str, str]:
     files = {}
     for vendor, extension in (("abb", "st"), ("siemens", "scl"), ("rockwell", "st")):
         body = render_body(rules, vendor)
-        files[f"{vendor}.{extension}"] = body if vendor == "rockwell" else render_block(project, body, vendor)
+        draft = body if vendor == "rockwell" else render_block(project, body, vendor)
+        files[f"{vendor}.{extension}"] = f"{DRAFT_HEADER}\n{draft}"
     tag_list = io.StringIO(newline="")
     writer = csv.writer(tag_list, lineterminator="\n")
-    writer.writerow(["name", "type", "role"])
-    writer.writerows((tag.name, tag.type, tag.role) for tag in project.tags)
+    writer.writerow(["name", "type", "role", "generated_by"])
+    writer.writerows((tag.name, tag.type, tag.role, GENERATOR) for tag in project.tags)
     files["tags.csv"] = tag_list.getvalue()
     if project.display:
         files["hmi.json"], files["hmi-bindings.csv"] = build_display(project.display, tags)

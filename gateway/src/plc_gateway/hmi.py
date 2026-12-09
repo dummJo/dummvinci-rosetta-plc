@@ -24,6 +24,7 @@ class HmiManifest(Settings):
     schema_version: Literal[1]
     controller: Alias
     title: Name
+    generated_by: Name | None = None
     widgets: list[Widget] = Field(min_length=1, max_length=32)
 
     def validate_controller(self, gateway: Gateway) -> None:

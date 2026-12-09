@@ -1,4 +1,4 @@
-use rosetta_engineering::{BuildOptions, Project, Vendor, build_project};
+use rosetta_engineering::{BuildOptions, Project, TRADEMARK, Vendor, build_project};
 
 fn example() -> Project {
     serde_json::from_str(include_str!("../../samples/engineering/pump_status.json")).unwrap()
@@ -11,8 +11,9 @@ fn emits_all_targets_and_dashboard() {
     assert!(artifacts["siemens.scl"].contains("#PressureLow := #PressureKpa < DINT#300;"));
     assert_eq!(
         artifacts["rockwell.st"],
-        "PressureLow := PressureKpa < 300;\nInspectPump := PumpRunning AND PressureLow;\n"
+        "// DummVinci™ Rosetta PLC | Engineering draft\nPressureLow := PressureKpa < 300;\nInspectPump := PumpRunning AND PressureLow;\n"
     );
+    assert!(artifacts.values().all(|text| text.contains(TRADEMARK)));
     assert!(artifacts["hmi-bindings.csv"].contains("pump-demo,inspect_pump,InspectPump,BOOL"));
 }
 

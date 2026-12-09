@@ -6,6 +6,7 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from plc_mcp.branding import DRAFT_HEADER, GENERATOR, TRADEMARK
 from plc_mcp.engineering import EngineeringError, Project, build_project
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,10 +23,12 @@ class EngineeringTests(unittest.TestCase):
         self.assertIn("FUNCTION_BLOCK PumpStatus", files["abb.st"])
         self.assertIn('#PressureLow := #PressureKpa < DINT#300;', files["siemens.scl"])
         self.assertEqual(files["rockwell.st"],
-                         "PressureLow := PressureKpa < 300;\nInspectPump := PumpRunning AND PressureLow;\n")
+                         f"{DRAFT_HEADER}\nPressureLow := PressureKpa < 300;\nInspectPump := PumpRunning AND PressureLow;\n")
         self.assertIn("InspectPump,BOOL,output", files["tags.csv"])
         view = json.loads(files["hmi.json"])
         self.assertEqual(view["widgets"][-1]["alarm_when"], "true")
+        self.assertEqual(view["generated_by"], GENERATOR)
+        self.assertTrue(all(TRADEMARK in value for value in files.values()))
         self.assertIn("pump-demo,inspect_pump,InspectPump,BOOL", files["hmi-bindings.csv"])
 
     def test_round_trip_for_each_supported_body(self):
@@ -88,12 +91,54 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
                 tools = await session.list_tools()
                 self.assertEqual(len(tools.tools), 10)
                 project = json.loads((ROOT / "samples/engineering/pump_status.json").read_text())
-                result = await session.call_tool("plc_build_engineering_project", {"project": project})
+                progress = []
+
+                async def collect(step, total, message):
+                    progress.append((step, total, message))
+
+                result = await session.call_tool(
+                    "plc_build_engineering_project", {"project": project}, progress_callback=collect
+                )
                 self.assertFalse(result.isError, result.content)
                 self.assertIn("hmi.json", result.structuredContent)
+                self.assertTrue(all(TRADEMARK in value for value in result.structuredContent.values()))
+                self.assertEqual([step for step, _, _ in progress], [1, 2])
+                self.assertTrue(all(message.startswith(TRADEMARK) for _, _, message in progress))
                 project["body"] = "#InspectPump := FALSE;\n#InspectPump := TRUE;"
                 invalid = await session.call_tool("plc_build_engineering_project", {"project": project})
                 self.assertTrue(invalid.isError)
+
+
+    async def test_legacy_mcp_artifacts_and_progress_are_branded(self):
+        args = StdioServerParameters(
+            command=sys.executable, args=["-m", "plc_mcp.server"],
+            env={"PYTHONPATH": str(ROOT / "src")}, cwd=ROOT,
+        )
+        async with stdio_client(args) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                parsed = await session.call_tool("plc_parse_melsec", {"params": {
+                    "program_id": "demo", "source": "0 LD X0\n1 OUT Y0\n2 END",
+                }})
+                self.assertFalse(parsed.isError, parsed.content)
+                progress = []
+
+                async def collect(step, total, message):
+                    progress.append((step, total, message))
+
+                for tool, payload in (
+                    ("plc_emit_st", {"program_id": "demo"}),
+                    ("plc_emit_plcopen_xml", {"st_code": "PROGRAM Demo\nEND_PROGRAM"}),
+                    ("plc_emit_scl", {"st_code": "PROGRAM Demo\nEND_PROGRAM"}),
+                    ("plc_generate_report", {"program_id": "demo", "prepared_by": "Example engineer"}),
+                ):
+                    with self.subTest(tool=tool):
+                        progress.clear()
+                        result = await session.call_tool(tool, {"params": payload}, progress_callback=collect)
+                        self.assertFalse(result.isError, result.content)
+                        self.assertIn(TRADEMARK, result.content[0].text)
+                        self.assertEqual([step for step, _, _ in progress], [1, 2])
+                        self.assertTrue(all(message.startswith(TRADEMARK) for _, _, message in progress))
 
 
 if __name__ == "__main__":

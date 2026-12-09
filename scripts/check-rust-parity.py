@@ -94,9 +94,17 @@ async def check_mcp(binary, project, artifacts):
             tool = tools[0]
             assert tool.name == "plc_build_engineering_project" and tool.annotations.readOnlyHint
             assert "project" in tool.inputSchema["properties"]
-            full = await session.call_tool(tool.name, {"project": project})
+            progress = []
+
+            async def collect(step, total, message):
+                progress.append((step, total, message))
+
+            full = await session.call_tool(tool.name, {"project": project}, progress_callback=collect)
             assert not full.isError and full.structuredContent == artifacts
-            assert full.content[0].text.startswith("Generated:")
+            assert full.content[0].text.startswith("DummVinci™ | Generated:")
+            assert [step for step, _, _ in progress] == [1, 2]
+            assert all(total == 2 and message.startswith("DummVinci™") for _, total, message in progress)
+            assert all("DummVinci™" in value for value in full.structuredContent.values())
             lean = await session.call_tool(tool.name, {
                 "project": project,
                 "options": {"targets": ["siemens"], "include_hmi": False},
@@ -107,9 +115,11 @@ async def check_mcp(binary, project, artifacts):
                 "project": project, "text_artifacts": True,
             })
             assert json.loads(text_result.content[0].text) == artifacts
+            progress.clear()
             refused = await session.call_tool(tool.name, {
                 "project": {**project, "body": "#InspectPump := #PressureLow;"},
-            })
+            }, progress_callback=collect)
+            assert progress[-1][2] == "DummVinci™ | Engineering build failed"
             assert refused.isError and refused.structuredContent["line"] == 1
             assert refused.structuredContent["code"] == "read_before_assignment"
 

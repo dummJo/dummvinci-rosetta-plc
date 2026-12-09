@@ -1,5 +1,5 @@
 use crate::model::{DataType, Role, Tag};
-use crate::{BuildError, Project, Vendor};
+use crate::{BuildError, DRAFT_HEADER, Project, Vendor};
 use regex::{Captures, Regex, RegexBuilder, RegexSet};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -252,7 +252,7 @@ pub(crate) fn parse_body<'a>(
         .enumerate()
     {
         let line = line.trim();
-        if line.is_empty() {
+        if line.is_empty() || (index == 0 && line == DRAFT_HEADER) {
             continue;
         }
         let number = index + 1;
@@ -307,7 +307,7 @@ pub(crate) fn parse_body<'a>(
 }
 
 pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> String {
-    let mut output = String::new();
+    let mut output = format!("{DRAFT_HEADER}\n");
     if vendor != Vendor::Rockwell {
         if vendor == Vendor::Siemens {
             writeln!(output, "FUNCTION_BLOCK \"{}\"", project.name).unwrap();
