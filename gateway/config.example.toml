@@ -1,0 +1,41 @@
+# Replace documentation endpoints and tag addresses with your engineering configuration.
+[controllers.siemens-s7]
+brand = "siemens"
+protocol = "s7"
+host = "192.0.2.10"
+rack = 0
+slot = 1
+[controllers.siemens-s7.tags]
+running = { db = 10, offset = 0, type = "bool", bit = 0 }
+speed_rpm = { db = 10, offset = 2, type = "uint16" }
+
+[controllers.abb-ac500]
+brand = "abb"
+protocol = "modbus-tcp"
+host = "192.0.2.20"
+unit_id = 1
+[controllers.abb-ac500.tags]
+pressure_bar = { table = "input", address = 0, type = "float32", word_order = "big" }
+batch_count = { table = "holding", address = 10, type = "uint32", word_order = "little" }
+
+[controllers.siemens-opc]
+brand = "siemens"
+protocol = "opc-ua"
+endpoint = "opc.tcp://192.0.2.30:4840"
+# For an authenticated endpoint, set both keys and the security table below.
+# username = "gateway-reader"
+# password_env = "PLC_SIEMENS_OPCUA_PASSWORD"
+# [controllers.siemens-opc.security]
+# certificate = "/path/to/client.der"
+# private_key = "/path/to/client-key.pem"
+# server_certificate = "/path/to/server.der"
+[controllers.siemens-opc.tags]
+speed_rpm = "ns=3;s=Machine.SpeedRPM"
+
+[controllers.rockwell-logix]
+brand = "rockwell"
+protocol = "cip"
+path = "192.0.2.40/0"
+[controllers.rockwell-logix.tags]
+running = "MotorRunning"
+batch_count = "Program:MainProgram.BatchCount"

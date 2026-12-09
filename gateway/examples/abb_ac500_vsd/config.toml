@@ -1,0 +1,14 @@
+# This address is the AC500 Modbus server, with the status buffer mapped by the project.
+# Replace the documentation IP, unit ID and PDU offsets with your PLC settings.
+[controllers.abb-vsd-via-ac500]
+brand = "abb"
+protocol = "modbus-tcp"
+host = "192.0.2.20"
+port = 502
+unit_id = 1
+
+[controllers.abb-vsd-via-ac500.tags]
+status_word = { table = "holding", address = 100, type = "uint16" }
+actual1_raw = { table = "holding", address = 101, type = "int16" }
+actual2_raw = { table = "holding", address = 102, type = "int16" }
+rx_valid = { table = "holding", address = 103, type = "uint16" }
