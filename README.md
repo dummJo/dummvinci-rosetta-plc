@@ -13,6 +13,15 @@ Mitsubishi MELSEC → ABB AC500 V3 (production path) · Siemens SCL (seeded)
 
 ---
 
+## Companion PLC Gateway
+
+The [PLC Gateway](gateway/README.md) is a separate Python package and MCP
+server for read-only runtime telemetry from Siemens, ABB, and Rockwell PLCs.
+Use the [engineering guide](gateway/docs/ENGINEERING.md) for installation,
+configuration, and bench acceptance for both tools. The
+[ABB AC500/drive example](gateway/examples/abb_ac500_vsd/README.md) uses the
+vendor Drive Library and exposes drive telemetry through AC500.
+
 ## The thesis
 
 A PLC migration does **not** fail on syntax. It fails on **meaning.**

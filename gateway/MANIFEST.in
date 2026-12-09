@@ -1,0 +1,9 @@
+include AGENTS.md
+include config.demo.toml
+include config.example.toml
+include uv.lock
+include docs/RND.md
+include docs/ENGINEERING.md
+include docs/IEC-PROGRAMMING.md
+recursive-include examples/abb_ac500_vsd *.md *.st *.toml
+recursive-include examples/iec61131 *.st
