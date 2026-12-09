@@ -19,6 +19,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, required=True, help="Operator-owned TOML configuration")
     commands = parser.add_subparsers(dest="command", required=True)
     api = commands.add_parser("api", help="Start the REST API")
+    api.add_argument("--hmi", type=Path, help="Serve a generated HMI manifest at /hmi")
     api.add_argument("--host", default="127.0.0.1")
     api.add_argument("--port", default=3000, type=int, choices=range(1, 65536), metavar="PORT")
     commands.add_parser("mcp", help="Start the MCP stdio server")
@@ -35,9 +36,11 @@ def main() -> int:
             case "api":
                 import uvicorn
 
+                from .hmi import HmiManifest
                 from .rest import create_app
 
-                app = create_app(gateway, os.environ.get("PLC_GATEWAY_API_TOKEN"))
+                hmi = HmiManifest.model_validate_json(args.hmi.read_bytes()) if args.hmi else None
+                app = create_app(gateway, os.environ.get("PLC_GATEWAY_API_TOKEN"), hmi=hmi)
                 uvicorn.run(app, host=args.host, port=args.port)
             case "mcp":
                 from .mcp_service import create_server

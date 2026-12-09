@@ -1,48 +1,46 @@
-# Panduan engineering Rosetta PLC dan PLC Gateway
+# Rosetta PLC and PLC Gateway integration guide
 
-| Dokumen | Revisi | Status |
-| --- | --- | --- |
-| Panduan instalasi, integrasi, dan penerimaan bench | 00, 9 Desember 2026 | R&D |
+Revision 00. 2026-12-09. Research and development.
 
-Gunakan **Rosetta PLC** untuk membaca ekspor program MELSEC, menyusun register
-`[VERIFY]`, dan menghasilkan draft migrasi. Gunakan **PLC Gateway** untuk
-membaca tag yang dipublikasikan oleh PLC. Kompilasi, simulasi program, dan
-penerimaan mesin memakai toolchain vendor yang sesuai. Lihat [standar pemrograman IEC dan contoh ST](IEC-PROGRAMMING.md) untuk desain PLC, implementasi, migrasi, dan FAT/SAT.
+Use Rosetta to analyze MELSEC exports, build the `[VERIFY]` register, and
+generate migration drafts. Use Gateway to read tags published by the PLC.
+Compile and simulate program logic in the target vendor toolchain. Record
+machine acceptance separately.
+[IEC 61131-3 programming and acceptance guide](IEC-PROGRAMMING.md)
 
-## 1. Instalasi dan uji demo
+## 1. Install and run a demo
 
-Clone repo ini, lalu jalankan perintah dari root checkout Rosetta. Gateway
-memerlukan Python 3.11+ dan uv. Untuk Rosetta 0.2.0, batasi MCP SDK ke seri 1.x
-agar impor FastMCP sesuai dengan kode di root.
+Run these commands from the repository root. Gateway requires Python 3.11
+or later and uv. Rosetta 0.3 uses MCP SDK 1.x for its FastMCP server.
+Keep the two virtual environments separate.
 
-**Linux**
+### Linux
 
 ```bash
 uv venv --python 3.12 .venv-rosetta
-uv pip install --python .venv-rosetta/bin/python -e . 'mcp>=1.30,<2'
+uv pip install --python .venv-rosetta/bin/python -e .
 uv sync --project gateway --locked
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml list
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml read siemens-demo running speed_rpm
 ```
 
-**Windows PowerShell**
+### Windows PowerShell
 
 ```powershell
 uv venv --python 3.12 .venv-rosetta
-uv pip install --python .venv-rosetta/Scripts/python.exe -e . 'mcp>=1.30,<2'
+uv pip install --python .venv-rosetta/Scripts/python.exe -e .
 uv sync --project gateway --locked
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml list
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml read siemens-demo running speed_rpm
 ```
 
-Demo mengembalikan `simulated: true`, `running: true`, dan `speed_rpm: 1450`.
-Gunakan dua virtual environment agar pin MCP Rosetta dan Gateway terpisah.
+The demo returns `simulated: true`, `running: true`, and `speed_rpm: 1450`.
 
-## 2. Registrasi MCP dan pemanggilan
+## 2. Register and call the MCP servers
 
-Gabungkan dua entri berikut ke `mcpServers` klien. Ganti semua path dengan path
-absolut di host yang menjalankan MCP. Untuk Windows, gunakan
-`.venv-rosetta/Scripts/python.exe` dan `gateway/.venv/Scripts/plc-gateway.exe`.
+Add both entries to the client's `mcpServers` configuration. Use absolute
+paths on the host that runs the servers. On Windows, use
+`.venv-rosetta/Scripts/python.exe` and `gateway/.venv/Scripts/plc-gateway.exe`.
 
 ```json
 {
@@ -59,98 +57,101 @@ absolut di host yang menjalankan MCP. Untuk Windows, gunakan
 }
 ```
 
-Setelah reload MCP, pastikan Rosetta menampilkan `plc_parse_melsec` dan
-`plc_flag_semantics`, sedangkan Gateway menampilkan `plc_list_controllers` dan
-`plc_read_tags`. Gunakan konfigurasi demo untuk smoke test klien.
+Reload MCP. Confirm that Rosetta exposes `plc_parse_melsec`,
+`plc_flag_semantics`, and `plc_build_engineering_project`, and that Gateway
+exposes `plc_list_controllers` and `plc_read_tags`. Use the demo
+configuration for the first call.
 
-- **Rosetta**, panggil `plc_parse_melsec` dengan
+- To test Rosetta, call `plc_parse_melsec` with
   `{"params":{"program_id":"demo","source":"0 LD X0\n1 OUT Y0\n2 END"}}`.
-  Teruskan ID yang sama dalam `params.program_id` ke `plc_flag_semantics`,
-  `plc_device_xref`, dan `plc_generate_report`. Resolusi blocker menjadi
-  bagian review engineer sebelum draft dibawa ke IDE. Perlakukan H11 sebagai
-  batas keras sesuai [kebijakan safety Rosetta](../../SAFETY.md).
-- **Gateway**, panggil `plc_list_controllers` dengan `{}`, lalu
-  `plc_read_tags` dengan
+  Pass the same `params.program_id` to `plc_flag_semantics`,
+  `plc_device_xref`, and `plc_generate_report`. Resolve blockers during
+  engineering review before taking a draft to the IDE.
+  [H11 safety policy](../../SAFETY.md)
+- To test Gateway, call `plc_list_controllers` with `{}`, then call
+  `plc_read_tags` with
   `{"request":{"controller":"abb-demo","tags":["pressure_bar"]}}`.
-  Hasil demo yang diharapkan adalah `3.25` dengan `simulated: true`.
+  Expect `3.25` and `simulated: true`.
 
-Jika MCP berjalan sebagai proses lokal pada host yang sama, Rosetta bisa
-membaca file yang tersedia di host tersebut. Sintaks path berbeda pada patch
-[Rosetta PR #5](https://github.com/dummJo/dummvinci-rosetta-plc/pull/5).
-Contoh inline di atas dapat digunakan tanpa mengandalkan path file.
+Rosetta can read files on the MCP host. The explicit file-path argument
+differs in the [Rosetta installer and runtime patch](https://github.com/dummJo/dummvinci-rosetta-plc/pull/5).
+The inline demo works without a local file.
 
-## 3. REST API dan konfigurasi untuk bench
+## 3. Configure REST for the bench
 
-Mulai API demo dari root checkout. Buka `http://127.0.0.1:3000/docs` untuk
-mencoba request yang sama di Windows maupun Linux.
+Start the demo from the repository root. Use the
+[OpenAPI reference](http://127.0.0.1:3000/docs) on Windows or Linux.
 
 ```bash
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml api
 ```
 
-| Endpoint | Fungsi |
+| Endpoint | Behavior |
 | --- | --- |
-| `GET /health` | Status proses gateway. Validasi koneksi CPU dengan perintah baca. |
-| `GET /v1/controllers` | ID controller dan daftar alias. |
-| `POST /v1/read` | Baca hingga 32 alias dari satu controller. Body: `{"controller":"abb-demo","tags":["pressure_bar"]}`. |
+| `GET /health` | Reports Gateway process status. Check the controller by reading a tag. |
+| `GET /v1/controllers` | Returns controller IDs and registered aliases. |
+| `POST /v1/read` | Reads up to 32 aliases from one controller. Example body `{"controller":"abb-demo","tags":["pressure_bar"]}`. |
 
-Salin [config.example.toml](../config.example.toml) ke
-`gateway/config.local.toml`. Sisakan controller bench dan ganti alamat
-dokumentasi, route, dan alias dengan mapping yang disetujui. Untuk REST dengan
-konfigurasi fisik, suplai `PLC_GATEWAY_API_TOKEN` dari environment proses dan
-kirim sebagai Bearer token pada permintaan `/v1/`. Uji dari jaringan lab yang
-berwenang. Jika API dijangkau host lain, gunakan HTTPS dan batasi akses ke
-klien yang membutuhkan.
+Copy [config.example.toml](../config.example.toml) to
+`gateway/config.local.toml`. Keep the bench controller, then replace the
+example address, route, and aliases with the approved project mapping.
+Set `PLC_GATEWAY_API_TOKEN` in the process environment for REST access
+to a physical target. Send a Bearer token on `/v1/` requests. If clients
+connect from other hosts, use HTTPS and restrict access to the assigned
+clients.
 
 ```bash
 uv run --project gateway --locked plc-gateway --config gateway/config.local.toml list
 uv run --project gateway --locked plc-gateway --config gateway/config.local.toml read CONTROLLER_ID TAG_ALIAS
 ```
 
-Gunakan alias dari hasil `list`. `401` menunjukkan token API bermasalah,
-`404` controller atau alias tidak terdaftar, `422` request tidak valid,
-`429` pembacaan pada controller yang sama sedang berjalan, dan `502` kegagalan
-sesi/read. Status HTTP 200 bisa memuat kegagalan per tag. Periksa
-`tags[].status`, `tags[].error`, dan indikator validitas dari PLC jika ada.
+Use an alias from `list`. HTTP `401` indicates an authentication issue,
+`404` an unknown controller or alias, `422` an invalid request, `429`
+a read already in progress, and `502` a session or read failure. HTTP
+`200` can include errors for individual tags. Check `tags[].status`,
+`tags[].error`, and any data-validity flag published by the PLC.
 
-`completed_at` adalah waktu selesai baca di gateway dalam UTC. OPC UA juga
-dapat membawa `source_timestamp`. Beberapa tag dalam satu request mungkin
-berasal dari scan PLC berbeda. Untuk aplikasi yang membutuhkan data satu scan,
-tentukan kontrak snapshot di sisi PLC dan verifikasi konsistensinya.
+`completed_at` records request completion in UTC. OPC UA can also supply
+`source_timestamp`. If the application requires all tags to come from a
+single scan, define how the PLC publishes a consistent snapshot and
+verify it on the bench.
 
-## 4. Pemetaan dan penerimaan per vendor
+## 4. Map tags and test each adapter
 
-| Jalur | Pemetaan yang dicatat | Penerimaan minimal di bench |
+| Interface | Record | Minimum bench check |
 | --- | --- | --- |
-| Siemens S7 TCP | CPU/firmware, rack/slot, nomor DB, offset byte/bit, dan tipe. Gunakan DB dengan alamat absolut yang diizinkan proyek. | Baca BOOL dan angka. Bandingkan dengan watch table TIA Portal. Uji satu alamat yang tidak tersedia. |
-| Siemens atau ABB OPC UA | Endpoint, keamanan, Node ID, tipe, dan izin akun baca. Untuk DB Siemens optimized, gunakan tag simbolik yang dipublikasikan bila didukung. | Cocokkan nilai dan kualitas. Periksa timestamp sumber jika tersedia. Uji Node ID yang tidak tersedia. |
-| ABB AC500 Modbus TCP | Unit ID, tabel input/holding, offset PDU berbasis nol, tipe, signedness, urutan word dan scaling. | Bandingkan dua nilai bertipe dengan watch list/register map. Uji register di luar mapping. |
-| ABB AC500 dan VSD | AC500 V3, PS5605-Drives, versi `ABB_Drives_AC500`, drive/firmware, adapter, profil Classic/Enhanced, dan mapping buffer. | Cocokkan status word dan actual value dengan Drive Composer/watch list. Periksa `rx_valid` saat link putus dan pulih. |
-| Rockwell Logix CIP | CPU/firmware, IP/slot atau route, scope tag, jenis data, dan izin baca. | Baca BOOL dan DINT dari controller scope dan program scope. Uji tag tidak tersedia dan pemulihan sesi. |
+| Siemens S7 TCP | CPU and firmware, rack and slot, data block number, byte and bit offset, and type. Confirm the project allows absolute addressing. | Read a BOOL and a numeric tag. Compare against a TIA Portal watch table and try an unavailable address. |
+| Siemens or ABB OPC UA | Endpoint, security settings, node ID, type, and read access. Use published symbolic tags for optimized Siemens data blocks where supported. | Compare value and quality. Check the source timestamp when available and try an unknown node ID. |
+| ABB AC500 Modbus TCP | Unit ID, register table, zero-based PDU offset, type, signedness, word order, and scaling. | Compare two typed values against the watch list and register map. Try an unmapped register. |
+| ABB AC500 and drive | AC500 V3, PS5605-Drives, `ABB_Drives_AC500` library version, drive model and firmware, adapter, Classic or Enhanced profile, and buffer mapping. | Compare the status word and actual values against Drive Composer or the watch list. Check `rx_valid` when the link drops and recovers. |
+| Rockwell Logix CIP | CPU and firmware, IP address and slot or CIP route, tag scope, type, and read access. | Read BOOL and DINT tags in controller and program scope. Try an unavailable tag and verify session recovery. |
 
-Untuk VSD ABB, ikuti [contoh integrasi DrvModbusTcp](../examples/abb_ac500_vsd/README.md).
-Gunakan manual CPU, drive, dan adapter sesuai model. [ABB Drive Library](https://en.help.plc.abb.com/library_acs_dcs_drives.html) · [Rockwell Logix 5000 Data Access](https://literature.rockwellautomation.com/idc/groups/literature/documents/pm/1756-pm020_-en-p.pdf)
+For ABB drive telemetry, follow the
+[DrvModbusTcp example](../examples/abb_ac500_vsd/README.md). Use the manual
+for the installed CPU, drive, and adapter.
+[ABB Drive Library](https://en.help.plc.abb.com/library_acs_dcs_drives.html) ·
+[Rockwell Logix 5000 Data Access](https://literature.rockwellautomation.com/idc/groups/literature/documents/pm/1756-pm020_-en-p.pdf)
 
-## 5. Bukti uji dan sign-off
+## 5. Record acceptance evidence
 
-Simpan catatan bench bersama dokumen engineering proyek. Isi satu baris per
-skenario. Referensikan bukti menggunakan lokasi yang sesuai dengan kebutuhan
-akses proyek.
+Keep bench results with the project engineering records. Record one row
+per scenario and link the evidence from the project's access-controlled
+location.
 
-| ID uji | CPU dan firmware | IDE dan revisi proyek | Adapter/profil | Alias dan tipe | Expected | Actual | PASS/FAIL/DEFERRED | Bukti dan reviewer |
+| Test ID | CPU and firmware | IDE and project revision | Adapter and profile | Alias and type | Expected | Actual | Result | Evidence and reviewer |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| BENCH-01 | isi | isi | isi | isi | isi | isi | DEFERRED | isi |
+| BENCH-01 | Record | Record | Record | Record | Record | Record | Deferred | Record |
 
-Untuk kegiatan migrasi, tambahkan revisi/identitas ekspor, draft Rosetta,
-register `[VERIFY]`, hasil kompilasi vendor, serta hasil FAT/cold I/O checkout
-sesuai kebutuhan proyek. Untuk optimasi, simpan baseline dan skenario uji yang
-sama sebelum dan sesudah. Ukur target seperti waktu scan maksimum pada
-platform yang relevan dan cek kembali perilaku urutan output, timer, serta
-restart. Pisahkan hasil test simulator dari penerimaan hardware.
+For migration, include the source export revision, Rosetta draft,
+`[VERIFY]` register, vendor compile results, and applicable FAT and cold
+I/O checkout records. For optimization, retain the baseline and run the
+same scenarios before and after the change. Measure the agreed target,
+such as maximum scan time, and check output sequence, timers, and restart
+behavior. Record simulator and hardware results separately.
 
 ```bash
 bash scripts/verify.sh
 uv run --project gateway --locked pytest -q gateway/tests
 ```
 
-Status baseline dan gap perangkat fisik dicatat di [catatan R&D](RND.md).
+[Protocol evidence and open hardware checks](RND.md)

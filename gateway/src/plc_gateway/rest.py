@@ -7,12 +7,15 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .gateway import ControllerInfo, Gateway, GatewayError, ReadRequest, ReadResult
+from .hmi import HmiManifest, mount_hmi
 
 
-def create_app(gateway: Gateway, token: str | None = None) -> FastAPI:
+def create_app(
+    gateway: Gateway, token: str | None = None, hmi: HmiManifest | None = None,
+) -> FastAPI:
     if not token and not gateway.config.demo_only:
         raise ValueError("Set PLC_GATEWAY_API_TOKEN to serve real PLC targets over HTTP.")
-    app = FastAPI(title="DummVinci PLC Gateway", version="0.1.0")
+    app = FastAPI(title="DummVinci PLC Gateway", version="0.2.0")
     bearer = HTTPBearer(auto_error=False)
 
     def authorize(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
@@ -46,5 +49,8 @@ def create_app(gateway: Gateway, token: str | None = None) -> FastAPI:
     def read(request: ReadRequest) -> ReadResult:
         """Read 1–32 distinct tag aliases from one controller."""
         return gateway.read(request)
+
+    if hmi is not None:
+        mount_hmi(app, hmi, authorize, gateway)
 
     return app

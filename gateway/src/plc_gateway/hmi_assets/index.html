@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PLC Monitoring</title>
+  <link rel="stylesheet" href="/hmi/screen.css">
+  <script src="/hmi/screen.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1 id="title">PLC Monitoring</h1>
+        <p id="controller"></p>
+      </div>
+      <p id="connection" role="status" aria-live="polite">Connecting…</p>
+    </header>
+    <form id="auth" hidden>
+      <label for="token">Gateway API token</label>
+      <div><input type="password" id="token" autocomplete="off" required>
+        <button type="submit">Connect</button></div>
+    </form>
+    <section aria-label="Process tags" id="tags"></section>
+    <footer><time id="timestamp"></time></footer>
+  </main>
+</body>
+</html>

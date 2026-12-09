@@ -1,115 +1,120 @@
-# Standar kerja pemrograman PLC IEC 61131-3
+# IEC 61131-3 programming and acceptance
 
-**Revisi 00 · 9 Desember 2026 · R&D**
+Revision 00. 2026-12-09. Research and development.
 
-Panduan internal ini mengikuti praktik engineering yang menekankan spesifikasi
-tertulis, keterlacakan, pemeriksaan antarmuka, dan penerimaan berbasis bukti.
-Sebelum proyek dimulai, sepakati edisi standar, persyaratan pelanggan, dan aturan
-site. Acuan dapat mencakup DIN EN IEC 61131-3 untuk bahasa PLC, DIN EN 60204-1
-untuk perlengkapan listrik mesin, serta IEC 61508, IEC 62061, atau EN ISO 13849
-untuk fungsi yang memang masuk lingkup keselamatan. Engineering safety mengikuti
-lifecycle dan toolchain yang ditetapkan untuk proyek, termasuk batas H11
-[Rosetta](../../SAFETY.md).
+Record the applicable standards and editions in the project design basis.
+References may include IEC 61131-3 or its DIN EN adoption for programming
+languages, IEC 60204-1 for electrical equipment of machines, and IEC 61508,
+IEC 62061, or ISO 13849 for safety functions where applicable. Use the safety
+lifecycle and toolchain specified for the project.
+[Rosetta H11 safety policy](../../SAFETY.md)
 
-## 1. Bekukan basis desain
+## 1. Record the design basis
 
-1. Catat model CPU, firmware, versi IDE, lisensi, bus, topologi, serta revisi GSDML,
-   EDS, ESI, dan library bila digunakan.
-2. Susun narasi kontrol, mode dan otoritas operator, urutan operasi, kondisi
-   startup/restart, daftar I/O, matriks sebab-akibat, alarm, dan perilaku saat
-   data hilang. Tetapkan sumber nilai, satuan, range, skala, dan validitas.
-3. Untuk tiap fungsi, tulis ID kebutuhan dan kriteria uji observabel.
-   Pisahkan persyaratan kontrol standar dan keselamatan sejak desain.
-4. Catat asumsi atau data yang hilang dalam register `[VERIFY]`, bersama
-   pemilik keputusan dan dampaknya terhadap desain atau commissioning.
+1. Record CPU model, firmware, IDE version, licenses, bus topology, and
+   the versions of libraries and device descriptions such as GSDML, EDS,
+   or ESI.
+2. Define operating modes, operator authority, sequence, startup and
+   restart behavior, I/O list, cause-and-effect matrix, alarms, and the
+   response to missing data. For each signal, record its source, units,
+   range, scaling, and validity.
+3. Give each function a requirement ID and an observable acceptance
+   criterion. Identify standard control and safety requirements at the
+   design stage.
+4. Add assumptions and missing data to the `[VERIFY]` register. Record
+   the decision owner and the effect on design or commissioning.
 
-## 2. Pilih bahasa dan struktur
+## 2. Choose a programming language and structure
 
-| Bahasa | Pemakaian yang sesuai | Perhatian saat implementasi |
+| Language | Application | Review |
 | --- | --- | --- |
-| ST atau SCL Siemens | State machine, perhitungan, array, protokol, dan parsing. | Tulis keputusan dan konversi secara eksplisit. Uji batas numerik dan prioritas transisi. |
-| LD atau LAD | Jalur logika bit yang perlu ditelusuri engineer lapangan. | Satu penulis untuk tiap coil. Periksa urutan network, set/reset, dan scan awal. |
-| FBD | Aliran sinyal seperti scaling, filter, dan komposisi FB. | Periksa urutan eksekusi, tipe, initial value, dan enable setiap blok. |
-| SFC atau GRAPH | Sequence bertahap dengan langkah dan transisi yang perlu divisualkan. | Dokumentasikan cabang, abort/reset, langkah paralel, dan timeout. Periksa dukungan target. |
-| IL atau AWL/STL legacy | Pembacaan, audit, dan migrasi program lama. | Pertahankan semantik akumulator, jump, latch, first scan, timer, dan retensi. Catat fitur yang memerlukan redesign. |
+| ST or Siemens SCL | State machines, calculations, arrays, data handling, and parsing. | Specify conversions and transition priority. Test numeric bounds. |
+| LD or LAD | Bit logic that field engineers need to trace. | Assign one writer to each coil. Check network order, set/reset behavior, and the first scan. |
+| FBD | Signal flow such as scaling, filters, and function block composition. | Check execution order, data types, initial values, and enables. |
+| SFC or GRAPH | Sequences that benefit from visible steps and transitions. | Define branches, abort, reset, parallel steps, and timeouts. Check target support. |
+| IL or legacy AWL/STL | Review and migration of existing programs. | Preserve accumulator, jump, latch, first-scan, timer, and retention semantics. Record what requires redesign. |
 
-| Bagian | Tanggung jawab |
+| Layer | Responsibility |
 | --- | --- |
-| Task / OB / program entry | Menetapkan periode, prioritas, urutan panggilan, dan kepemilikan data. |
-| I/O dan komunikasi | Memetakan perangkat fisik ke data bertipe, satuan, dan validitas. Mengelola status komunikasi dan kualitas. |
-| Device FB | Satu instance per perangkat. Mengolah permintaan, permissive, status, dan diagnosis perangkat standar. |
-| Sequence | Menjalankan transisi, timeout, recovery, dan abort proses. |
-| Interface HMI/SCADA | Memisahkan perintah, status, alarm, dan konfigurasi. Publikasikan status runtime yang dibutuhkan Gateway. |
-| Output mapping | Menjadi titik penulisan output standar. Tetapkan prioritas mode dan pemilik setiap keluaran. |
+| Task, OB, or program entry point | Define execution period, priority, call order, and data ownership. |
+| I/O and communications | Map physical signals to typed values with units and validity. Track connection and data quality. |
+| Device function block | Use one instance per device. Handle requests, permissives, status, and diagnostics for standard control. |
+| Sequence | Evaluate transitions, timeouts, recovery, and process aborts. |
+| HMI and SCADA interface | Separate commands, status, alarms, and configuration. Publish the runtime status required by Gateway. |
+| Output mapping | Assign one writer to each standard output. Define mode priority and output ownership. |
 
-Untuk ABB gunakan task, PRG, FB, FUN, GVL/DUT sesuai Automation Builder.
-Untuk Siemens petakan OB, FB/instance DB, FC dan PLC data type. Untuk Rockwell
-petakan task, program, routine, AOI, dan UDT. Verifikasi perbedaan representasi
-timer, data, scope, serta retensi sebelum menerapkan pola yang sama lintas vendor.
+In Automation Builder, map the design to tasks, programs (PRGs), function
+blocks (FBs), functions, global variable lists, and data unit types. In
+TIA Portal, use organization blocks (OBs), FBs and instance data blocks,
+functions, and PLC data types. In Studio 5000, use tasks, programs, routines,
+Add-On Instructions, and user-defined data types. Check timer representation,
+data scope, and retention before porting the design.
 
-## 3. Aturan implementasi
+## 3. Implement the program
 
-- **Deklarasi.** Gunakan tipe eksplisit dan nama yang terbaca. Tambahkan satuan
-  atau jelaskan bahwa nilai masih raw. Gunakan interface terstruktur untuk
-  command, status, dan diagnosis pada perangkat yang kompleks.
-- **Scan dan task.** Panggil FB stateful sesuai periodenya. Susun urutan
-  read → normalisasi → logika → publish. Tetapkan satu penulis untuk data
-  bersama. Bila task berbeda perlu snapshot konsisten, gunakan mekanisme
-  transfer yang didukung target dan uji saat beban maksimum.
-- **Mode dan prioritas.** Buat tabel otoritas manual, auto, remote, dan service.
-  Tetapkan syarat perpindahan mode, reset, ack, permissive, dan prioritas bila
-  beberapa permintaan datang dalam scan yang sama.
-- **State dan restart.** Gunakan enum serta daftar transisi yang dapat diuji.
-  Definisikan perilaku first scan, cold/warm restart, kehilangan komunikasi,
-  dan pemulihan. Pilih retensi per data dengan alasan, termasuk perilaku ketika
-  versi DB berubah.
-- **Timer dan data.** Gunakan tipe `TIME` serta unit terdokumentasi. Untuk
-  analog, tentukan signedness, word order, range, saturasi, dan respons ketika
-  sensor invalid. Uji min/max, nilai negatif, overflow, dan stale data.
-- **Diagnostik.** Catat sumber error, validitas, dan arti reset. Bedakan status
-  proses, status perangkat, status komunikasi, dan kualitas telemetri.
-- **I/O nyata.** Cocokkan mapping dengan gambar, I/O list, dan tipe sinyal.
-  Gunakan prosedur commissioning site untuk verifikasi kanal dan fieldbus.
+- Declare explicit types and meaningful names. Specify the unit or label the
+  value as raw. Use separate command, status, and diagnostic interfaces for
+  devices with multiple signals.
+- Call stateful FBs at their defined period. Read and normalize inputs,
+  evaluate logic, then publish outputs. Assign one writer to shared data.
+  When tasks need a consistent snapshot, use a target-supported transfer
+  mechanism and test it under the specified peak load.
+- Define who can issue commands in manual, automatic, remote, and service
+  modes. Record the conditions for switching modes, reset, alarm
+  acknowledgment, and permissive checks. Set priority for competing requests
+  within one scan.
+- Define states and transitions with testable conditions. Specify first-scan,
+  cold and warm restart, communication loss, and recovery behavior. Record
+  what must be retained and what happens after a data layout change.
+- Use `TIME` and document the units. For analog data, define signedness,
+  word order, range, saturation, and behavior for invalid input. Test limits,
+  negative values, overflow, and stale data.
+- Record the source of each fault, data validity, and how reset works.
+  Expose process state, device state, communication state, and telemetry
+  quality as distinct signals.
+- Check I/O mapping against the drawings, I/O list, and signal types. Follow
+  the site's commissioning procedure for channel and fieldbus checks.
 
-## 4. Contoh ST berurutan
+## 4. Try the ST sequence example
 
-[Enum state](../examples/iec61131/E_DemoBatchState.st) dan
-[FB_DemoBatch](../examples/iec61131/FB_DemoBatch.st) adalah sequence simulator
-tanpa I/O fisik. Buat DUT/enum dan FB di IDE target, salin deklarasi dan
-implementasi ke bagian yang sesuai, lalu panggil satu instance setiap scan.
-Isi `xSimulatedStepComplete` melalui test harness proyek. Periksa nama enum
-dan aturan terminasi POU sesuai editor vendor.
+The [state enumeration](../examples/iec61131/E_DemoBatchState.st) and
+[sequence function block](../examples/iec61131/FB_DemoBatch.st) implement
+a simulated batch without physical I/O. Create the enumeration and FB in
+the target IDE, copy the declarations and body to the appropriate sections,
+and call one instance on each scan. Drive `xSimulatedStepComplete` from the
+test setup. Check enum qualification and POU terminators in the target
+editor.
 
-| ID | Kondisi awal dan aksi | Hasil yang diharapkan |
+| ID | Initial state and action | Expected result |
 | --- | --- | --- |
-| ST-01 | CPU mulai dengan Start sudah tinggi. | State tetap Idle. |
-| ST-02 | Setelah Start rendah, berikan tepi naik dengan permissive dan data valid. | Running dan Busy. |
-| ST-03 | Complete dan invalid terjadi pada scan Running yang sama. | Interrupted menang atas Complete. |
-| ST-04 | Complete valid dari Running. | Complete dan Done sampai reset dengan Start rendah. |
-| ST-05 | Reset ditekan saat Start masih tinggi di Complete atau Interrupted. | State tetap. Setelah reset dengan Start rendah, kembali Idle. |
-| ST-06 | Setelah kembali Idle, Start tinggi dengan indikator Complete lama masih aktif. | Tetap Idle. Mulai ulang melalui tepi Start baru setelah indikator lama rendah. |
+| ST-01 | Start is high when the CPU starts. | State stays Idle. |
+| ST-02 | After Start goes low, apply a rising edge with the permissive and data validity set. | State becomes Running. Busy is true. |
+| ST-03 | While Running, completion and invalid data arrive in the same scan. | State becomes Interrupted. |
+| ST-04 | While Running, completion arrives with valid data. | State becomes Complete. Done stays true until reset with Start low. |
+| ST-05 | In Complete or Interrupted, apply reset while Start stays high. | State stays unchanged. Apply reset with Start low to return to Idle. |
+| ST-06 | After returning to Idle, raise Start while the previous completion flag is still high. | State stays Idle. Clear the completion flag and issue a new Start edge to run again. |
 
-Untuk integrasi perangkat nyata, mulai dari kontrak Device FB dan keputusan
-mode proyek. Untuk komunikasi ACS ABB, gunakan
-[contoh PS5605-Drives](../examples/abb_ac500_vsd/README.md). Contoh ST simulator
-perlu dikompilasi dan dijalankan di IDE target sebelum dipakai sebagai baseline.
+For physical equipment, establish the device FB interface and mode authority
+first. See the [PS5605-Drives example](../examples/abb_ac500_vsd/README.md)
+for ABB ACS communication. Compile and run the ST example in the target IDE
+before using it as a project baseline.
 
-## 5. Alur perubahan, migrasi, dan penerimaan
+## 5. Verify and hand over the change
 
-| Gate | Bukti penerimaan |
+| Stage | Acceptance evidence |
 | --- | --- |
-| G0 — Desain | Spesifikasi, I/O list, cause-effect, arsitektur task, daftar versi, acceptance criteria, dan review kebutuhan keselamatan. |
-| G1 — Implementasi | Requirement ↔ POU ↔ test, code review, backup source, diff, serta hasil kompilasi pada IDE/CPU target. |
-| G2 — Verifikasi offline | Skenario normal dan abnormal, startup/restart, timer, kehilangan komunikasi, mode, dan rekonsiliasi register `[VERIFY]`. |
-| G3 — FAT / bench | Bukti fungsi standar, range I/O, worst-case waktu scan di kondisi yang ditetapkan, diagnostics, dan pemulihan. |
-| G4 — SAT / handover | Cold I/O checkout dan uji lapangan sesuai prosedur site, baseline as-built, rollback, open items, serta tanda terima pemilik/fungsi engineering. |
+| G0 Design | Requirements, I/O list, cause-and-effect matrix, task architecture, version list, acceptance criteria, and safety requirements review. |
+| G1 Implementation | Requirement-to-POU-to-test trace, code review, source backup, diff, and compile results for the target IDE and CPU. |
+| G2 Offline verification | Normal and abnormal cases, startup and restart, timer behavior, communication loss, operating modes, and the disposition of `[VERIFY]` entries. |
+| G3 Factory acceptance test (FAT) and bench tests | Standard control behavior, I/O ranges, worst-case scan time under defined conditions, diagnostics, and recovery. |
+| G4 Site acceptance test (SAT) and handover | Cold I/O checkout, site test results, as-built baseline, rollback procedure, open items, and engineering or owner sign-off. |
 
-Untuk migrasi, jalankan Rosetta dari ekspor versi lama, pertahankan
-id/step asal, dan review ketidaksesuaian sebelum mengubah program. Untuk
-optimasi, bandingkan baseline dengan perubahan menggunakan skenario dan alat
-yang sama. Telusuri hasil ke kondisi input dan versi program. Nilai Gateway
-menjadi bukti observasi runtime. Kesetaraan perilaku per scan tetap diperiksa
-di simulator atau platform target.
+For migration, run Rosetta against the previous export. Keep source and step
+identifiers, and review semantic differences before changing the program.
+For optimization, run the same scenarios with the same tools on both the
+baseline and proposed version. Record input conditions and program versions.
+Use Gateway values as runtime observations and verify scan-by-scan behavior
+in the simulator or on the target platform.
 
-Gunakan [panduan integrasi](ENGINEERING.md) untuk instalasi CLI/REST/MCP,
-matriks vendor, format lembar bench, dan pemanggilan kedua server.
+The [integration guide](ENGINEERING.md) covers CLI, REST, and MCP setup,
+vendor-specific bench checks, and the acceptance record.

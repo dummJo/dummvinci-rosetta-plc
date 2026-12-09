@@ -1,0 +1,8 @@
+[controllers.pump-demo]
+brand = "abb"
+protocol = "demo"
+
+[controllers.pump-demo.tags]
+pressure_kpa = 260
+pump_running = true
+inspect_pump = true
