@@ -1,5 +1,9 @@
 {
   "mcpServers": {
+    "dummvinci-rosetta-engineering": {
+      "command": "./target/release/rosetta-engineering",
+      "args": ["mcp"]
+    },
     "dummvinci-rosetta-plc": {
       "command": "python",
       "args": ["-m", "plc_mcp.server"],

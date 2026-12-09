@@ -1,0 +1,22 @@
+[
+  [
+    "\\b(EMERGENCY|E[\\s\\-]?STOP|ESTOP|EMG|ESD)\\b",
+    "emergency-stop"
+  ],
+  [
+    "\\b(SAFETY|SAFE\\s*TORQUE|STO|SIL[\\s\\-]?\\d?|FAIL[\\s\\-]?SAFE|PROFISAFE|F[\\s\\-]?DI|F[\\s\\-]?DO)\\b",
+    "safety-function"
+  ],
+  [
+    "\\b(OVER\\s*LOAD|OVERLOAD|LOAD\\s*MOMENT|LMI|MOPS|AOPS|OVER\\s*HOIST|OVERHOIST|ANTI[\\s\\-]?TWO[\\s\\-]?BLOCK|TWO[\\s\\-]?BLOCK|A2B|SLACK\\s*ROPE|OVER\\s*SPEED|OVERSPEED|OVER\\s*TRAVEL|OVERTRAVEL|LOAD\\s*CELL|DEAD[\\s\\-]?MAN|DEADMAN)\\b",
+    "crane-load-safety"
+  ],
+  [
+    "\\b(LIGHT\\s*CURTAIN|MUTING|SAFETY\\s*GATE|GUARD\\s*DOOR|INTERLOCK|TWO[\\s\\-]?HAND|ENABLE\\s*SWITCH|SAFETY\\s*MAT|SAFETY\\s*RELAY)\\b",
+    "guard-interlock"
+  ],
+  [
+    "\\b(WATCH\\s*DOG|WATCHDOG|WDT)\\b",
+    "watchdog"
+  ]
+]

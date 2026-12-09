@@ -47,9 +47,11 @@ assignment order on each scan and carries no state between scans.
 
 Call `plc_build_engineering_project` with `{"project": {...}}`. MCP returns
 file names and contents in memory. For a repeatable build, run
-`rosetta-engineering SPEC --output DIR` with a new output directory.
+`rosetta-engineering build SPEC --output DIR` with a new output directory.
 Keep the source specification, generated diff, and generator version in
-the project review. H11 checks known safety terms in names and labels.
+the project review. [Native Rust CLI and MCP setup](RUST-ENGINEERING.md)
+
+H11 checks known safety terms in names and labels.
 The engineer must review the declared scope and classify the function.
 [Safety policy](../SAFETY.md)
 
