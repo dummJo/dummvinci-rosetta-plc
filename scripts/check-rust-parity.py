@@ -37,6 +37,14 @@ def check_cli(binary, project, artifacts):
             result = compile_json(binary, case)
             assert result.returncode == 0, result.stderr
             assert json.loads(result.stdout) == artifacts, source
+        branded_body = "\ufeff" + artifacts["rockwell.st"].replace("\n", "\r\n")
+        data = {**project, "source": "rockwell", "body": branded_body}
+        case.write_text(json.dumps(data))
+        result = compile_json(binary, case)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == artifacts
+        assert build_project(Project.model_validate(data)) == artifacts
+
         expressions = [
             "#InspectPump := NOT #PumpRunning;",
             "#InspectPump := #PumpRunning XOR FALSE;",

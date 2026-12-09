@@ -1,5 +1,6 @@
 """MCP stdio interface for configured PLCs."""
 
+import logging
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 
@@ -12,14 +13,20 @@ from .gateway import ControllerInfo, Gateway, GatewayError, ReadRequest, ReadRes
 
 @asynccontextmanager
 async def branded_progress(ctx: Context, action: str):
-    await ctx.report_progress(1, 2, f"DummVinci™ | {action} started")
+    async def report(step: int, status: str) -> None:
+        try:
+            await ctx.report_progress(step, 2, f"DummVinci™ | {action} {status}")
+        except Exception:
+            logging.getLogger(__name__).debug("Unable to send MCP progress", exc_info=True)
+
+    await report(1, "started")
     try:
         yield
     except Exception:
-        await ctx.report_progress(2, 2, f"DummVinci™ | {action} failed")
+        await report(2, "failed")
         raise
     else:
-        await ctx.report_progress(2, 2, f"DummVinci™ | {action} complete")
+        await report(2, "complete")
 
 
 def create_server(gateway: Gateway) -> FastMCP:

@@ -3,7 +3,7 @@ importable by ABB Automation Builder / CODESYS (and other IEC tools)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 from ..branding import GENERATOR
 
@@ -24,7 +24,7 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
 <project xmlns="http://www.plcopen.org/xml/tc6_0200">
   <fileHeader companyName="PTTS" productName="dummvinci-rosetta-plc"
               productVersion="0.2" creationDateTime="{now}"/>
-  <contentHeader name="{escape(project_name)}" modificationDateTime="{now}">
+  <contentHeader name={quoteattr(project_name)} modificationDateTime="{now}">
     <coordinateInfo>
       <fbd><scaling x="1" y="1"/></fbd>
       <ld><scaling x="1" y="1"/></ld>
@@ -34,7 +34,7 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
   <types>
     <dataTypes/>
     <pous>
-      <pou name="{escape(pou_name)}" pouType="program">
+      <pou name={quoteattr(pou_name)} pouType="program">
         <interface>
           <documentation>
             <xhtml xmlns="http://www.w3.org/1999/xhtml">{escape(decl)}</xhtml>

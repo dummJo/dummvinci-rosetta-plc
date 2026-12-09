@@ -34,7 +34,7 @@ def test_hmi_pages_and_authenticated_read():
 
     headers = {"Authorization": "Bearer secret"}
     config = client.get("/hmi/manifest", headers=headers).json()
-    assert config.get("generated_by") is None
+    assert "generated_by" not in config
     tags = [widget["alias"] for widget in config["widgets"]]
     response = client.post("/v1/read", headers=headers, json={
         "controller": config["controller"], "tags": tags,

@@ -135,3 +135,19 @@ def test_mcp_stdio():
                 assert "unknown_controller" in error.content[0].text
 
     asyncio.run(round_trip())
+
+
+def test_progress_transport_does_not_mask_gateway_errors():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from plc_gateway.mcp_service import branded_progress
+
+    async def run():
+        ctx = SimpleNamespace(report_progress=AsyncMock(side_effect=BrokenPipeError()))
+        with pytest.raises(ValueError, match="original read error"):
+            async with branded_progress(ctx, "PLC tag read"):
+                raise ValueError("original read error")
+        assert ctx.report_progress.call_count == 2
+
+    asyncio.run(run())

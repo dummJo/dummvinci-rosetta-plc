@@ -135,7 +135,7 @@ def parse_body(project: Project, tags: dict[str, Tag]):
     available = {key for key, tag in tags.items() if tag.role == "input"}
     assigned = set()
     rules = []
-    for line_no, line in enumerate(project.body.splitlines(), start=1):
+    for line_no, line in enumerate(project.body.removeprefix("\ufeff").splitlines(), start=1):
         line = line.strip()
         if not line or (line_no == 1 and line == DRAFT_HEADER):
             continue

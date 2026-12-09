@@ -109,6 +109,21 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(invalid.isError)
 
 
+    async def test_progress_transport_does_not_mask_results(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from plc_mcp.server import branded_progress
+
+        ctx = SimpleNamespace(report_progress=AsyncMock(side_effect=BrokenPipeError()))
+        async with branded_progress(ctx, "Draft generation"):
+            output = "artifact"
+        self.assertEqual(output, "artifact")
+        with self.assertRaisesRegex(ValueError, "original build error"):
+            async with branded_progress(ctx, "Draft generation"):
+                raise ValueError("original build error")
+        self.assertEqual(ctx.report_progress.call_count, 4)
+
     async def test_legacy_mcp_artifacts_and_progress_are_branded(self):
         args = StdioServerParameters(
             command=sys.executable, args=["-m", "plc_mcp.server"],

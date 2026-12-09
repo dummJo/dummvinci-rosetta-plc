@@ -66,6 +66,9 @@ def test_report():
     p = _prog()
     rep = generate_report(p, project="JMR test", prepared_by="Example engineer")
     assert "DummVinci™" in rep and "Example engineer" in rep
+    rep = generate_report(p, project="Line A\nRevision 2", prepared_by="Delta | Controls\nQA & Test")
+    assert "# PLC Migration Analysis Report — Line A Revision 2" in rep
+    assert r"| Prepared by | Delta \| Controls QA &amp; Test |" in rep
     assert "hazard register" in rep.lower()
     assert "H1-ALWAYS-OFF-SERIES" in rep
     assert "Sign-off" in rep
@@ -77,6 +80,10 @@ def test_plcopen_and_scl():
     from xml.etree import ElementTree
     ElementTree.fromstring(xml)
     assert "DummVinci™" in xml
+    output = emit_plcopen_xml(st, 'Area "A" & B', 'Line "1"')
+    root = ElementTree.fromstring(output)
+    assert root.find("{*}contentHeader").get("name") == 'Line "1"'
+    assert root.find(".//{*}pou").get("name") == 'Area "A" & B'
     assert xml.startswith("<?xml") and "plcopen" in xml
     scl = emit_scl(st)
     assert "FUNCTION_BLOCK" in scl and "DummVinci™" in scl
