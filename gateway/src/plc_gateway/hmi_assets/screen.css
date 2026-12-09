@@ -1,0 +1,26 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #111618;
+  color: #ecf1f0;
+}
+body { margin: 0; }
+main { max-width: 72rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
+h1 { margin: 0; font-size: clamp(1.5rem, 3vw, 2.3rem); letter-spacing: -.025em; }
+#controller, footer { color: #a9baba; }
+#connection { color: #a9e3cb; }
+#connection[data-error="true"] { color: #f8c28b; }
+#tags { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; }
+article { background: #1b2427; border: 1px solid #374548; border-left: 3px solid #568779; padding: 1rem; min-height: 6rem; }
+article[data-state="alarm"] { border-left-color: #ffb36b; }
+article[data-state="unavailable"] { border-left-color: #74868a; }
+article h2 { margin: 0; color: #cad6d6; font-size: .95rem; font-weight: 500; }
+.value { overflow-wrap: anywhere; font-size: 1.7rem; margin: .45rem 0; font-variant-numeric: tabular-nums; }
+.note { margin: 0; color: #f8c28b; font-size: .82rem; }
+form { margin-bottom: 1.5rem; }
+form label { display: block; margin-bottom: .4rem; }
+form div { display: flex; gap: .5rem; }
+input, button { font: inherit; padding: .5rem .75rem; max-width: 60vw; }
+button { cursor: pointer; }
+footer { margin-top: 1.25rem; font-size: .85rem; }

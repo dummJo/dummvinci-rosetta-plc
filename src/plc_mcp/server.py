@@ -1,6 +1,8 @@
 """dummvinci-rosetta-plc — MCP server for cross-vendor PLC migration engineering.
 
-Tools (Phase 1, production path Mitsubishi MELSEC -> ABB AC500 V3):
+Tools (portable engineering and legacy Mitsubishi MELSEC migration):
+
+  plc_build_engineering_project  Typed routine -> PLC and HMI drafts
 
   plc_parse_melsec       IL text export -> IR JSON
   plc_device_xref        IR -> cross-reference table
@@ -24,7 +26,9 @@ from typing import Optional
 
 from pydantic import BaseModel, Field, ConfigDict
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 
+from .engineering import EngineeringError, Project, build_project
 from .ir import Program, Rung, Instruction, Device, Op
 from .parsers.melsec import parse_melsec_il
 from .analysis.xref import build_xref
@@ -35,6 +39,20 @@ from .emitters.st import emit_st
 from .emitters.plcopen import emit_plcopen_xml, emit_scl, lint_st
 
 mcp = FastMCP("dummvinci-rosetta-plc")
+
+
+@mcp.tool(name="plc_build_engineering_project", annotations={
+    "title": "Build portable PLC and HMI drafts", "readOnlyHint": True,
+    "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+async def plc_build_engineering_project(project: Project) -> dict[str, str]:
+    """Convert a typed standard-process routine to ABB ST, Siemens SCL and Logix ST.
+    Includes tag inventory and optional HMI artifacts. Reads no files or PLCs.
+    """
+    try:
+        return build_project(project)
+    except EngineeringError as exc:
+        raise ToolError(str(exc)) from None
+
 
 # In-memory program store so tools can chain without re-passing megabytes.
 _STORE: dict[str, Program] = {}

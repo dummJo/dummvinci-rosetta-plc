@@ -69,6 +69,13 @@ Klien meminta alias saja. Host, route, Node ID, dan alamat register berasal dari
 
 Gunakan [contoh PS5605-Drives](examples/abb_ac500_vsd/README.md) untuk menghubungkan VSD ABB ke AC500 V3 dan membaca telemetrinya lewat gateway. Contoh memuat POU Structured Text dan konfigurasi Modbus untuk buffer AC500.
 
+## HMI web dan SCADA
+
+Jalankan API dengan opsi `--hmi` dan manifest hasil builder Rosetta. Layar
+ada di `/hmi` dan membaca alias yang terdaftar lewat API Gateway. Untuk
+integrasi SCADA, gunakan `POST /v1/read`, status kualitas tiap tag, serta
+timestamp sumber jika tersedia. Lihat [playbook HMI/SCADA](../docs/ENGINEERING-AUTOMATION.md#bangun-layar-dan-integrasikan-scada).
+
 ## Verifikasi
 
 ```sh

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "scope": "standard_process",
+  "name": "PumpStatus",
+  "source": "siemens",
+  "tags": [
+    {"name": "PressureKpa", "type": "DINT", "role": "input"},
+    {"name": "PumpRunning", "type": "BOOL", "role": "input"},
+    {"name": "PressureLow", "type": "BOOL", "role": "temp"},
+    {"name": "InspectPump", "type": "BOOL", "role": "output"}
+  ],
+  "body": "#PressureLow := #PressureKpa < DINT#300;\n#InspectPump := #PumpRunning AND #PressureLow;",
+  "display": {
+    "controller": "pump-demo",
+    "title": "Pump Station Monitoring",
+    "widgets": [
+      {"tag": "PressureKpa", "alias": "pressure_kpa", "title": "Discharge pressure", "unit": "kPa"},
+      {"tag": "PumpRunning", "alias": "pump_running", "title": "Pump running"},
+      {"tag": "InspectPump", "alias": "inspect_pump", "title": "Inspect pump", "alarm_when": "true"}
+    ]
+  }
+}

@@ -12,14 +12,13 @@ penerimaan mesin memakai toolchain vendor yang sesuai. Lihat [standar pemrograma
 ## 1. Instalasi dan uji demo
 
 Clone repo ini, lalu jalankan perintah dari root checkout Rosetta. Gateway
-memerlukan Python 3.11+ dan uv. Untuk Rosetta 0.2.0, batasi MCP SDK ke seri 1.x
-agar impor FastMCP sesuai dengan kode di root.
+memerlukan Python 3.11+ dan uv. Rosetta 0.3 mematok MCP SDK seri 1.x agar sesuai dengan runtime FastMCP di root.
 
 **Linux**
 
 ```bash
 uv venv --python 3.12 .venv-rosetta
-uv pip install --python .venv-rosetta/bin/python -e . 'mcp>=1.30,<2'
+uv pip install --python .venv-rosetta/bin/python -e .
 uv sync --project gateway --locked
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml list
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml read siemens-demo running speed_rpm
@@ -29,7 +28,7 @@ uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml 
 
 ```powershell
 uv venv --python 3.12 .venv-rosetta
-uv pip install --python .venv-rosetta/Scripts/python.exe -e . 'mcp>=1.30,<2'
+uv pip install --python .venv-rosetta/Scripts/python.exe -e .
 uv sync --project gateway --locked
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml list
 uv run --project gateway --locked plc-gateway --config gateway/config.demo.toml read siemens-demo running speed_rpm
@@ -60,7 +59,7 @@ absolut di host yang menjalankan MCP. Untuk Windows, gunakan
 ```
 
 Setelah reload MCP, pastikan Rosetta menampilkan `plc_parse_melsec` dan
-`plc_flag_semantics`, sedangkan Gateway menampilkan `plc_list_controllers` dan
+`plc_flag_semantics` serta `plc_build_engineering_project`, sedangkan Gateway menampilkan `plc_list_controllers` dan
 `plc_read_tags`. Gunakan konfigurasi demo untuk smoke test klien.
 
 - **Rosetta**, panggil `plc_parse_melsec` dengan
