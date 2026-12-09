@@ -1,92 +1,96 @@
-# Playbook otomasi PLC, HMI, dan SCADA
+# PLC, HMI, and SCADA automation playbook
 
-**Revisi 01 · R&D**
+Revision 01. Research and development.
 
-## Data yang harus disiapkan
+## Required inputs
 
-| Input | Asal | Penggunaan |
+| Input | Source | Use |
 | --- | --- | --- |
-| Rutin standar dan deklarasi tag | Ekspor teks, narasi kontrol, I/O list | Buat atau konversi body portabel. |
-| Target CPU, firmware, IDE, dan library | Engineering basis proyek | Tentukan tipe, scope, task, dan tahap penerimaan. |
-| Controller ID, alias runtime dan tag proyek | Konfigurasi Gateway dan register map | Hubungkan layar/SCADA ke nilai aktual. |
-| Startup, recovery, expected result dan batas scan | Spesifikasi kontrol dan lembar bench | Uji sebelum dan sesudah perubahan. |
+| Standard process routine and tag declarations | Text export, control narrative, and I/O list | Generate or convert the routine body. |
+| CPU, firmware, IDE, and library versions | Project design basis | Resolve types, scope, task scheduling, and acceptance requirements. |
+| Controller ID, runtime aliases, and project tags | Gateway configuration and register map | Bind the HMI or SCADA application to live values. |
+| Startup, recovery, expected results, and scan limits | Control specification and bench record | Compare the baseline with the proposed version. |
 
-## Pilih jalur
+## Choose a workflow
 
-1. **Rutin baru atau konversi ST ringan.** Gunakan
-   [contoh proyek](../samples/engineering/pump_status.json). Tentukan
-   `schema_version: 1`, `scope: "standard_process"`, nama, `source`,
-   dan daftar `tags` bertipe. `source` menentukan format body input
-   (`siemens`, `abb`, atau `rockwell`), sedangkan output selalu mencakup
-   ketiga vendor. Isi body dengan satu assignment tiap baris. Siemens
-   memakai prefix `#` untuk setiap simbol lokal. ABB/Logix memakai
-   simbol biasa. Logix memakai literal DINT desimal.
-2. **Migrasi MELSEC.** Ambil text list lalu panggil analis legacy.
-   Gunakan xref dan register `[VERIFY]` sebagai dasar pemetaan
-   semantik. Pertahankan identitas rung/step sumber. [Jalur MELSEC](MELSEC-MIGRATION.md)
-3. **Format atau logika lain.** Untuk LD, FBD, SFC, timer, latch, retensi,
-   PID, komunikasi vendor, safety, dan binary proyek, catat kebutuhan
-   dan sumber di register review. Tentukan implementasi dan uji di IDE
-   target sesuai [panduan IEC](../gateway/docs/IEC-PROGRAMMING.md).
+1. For a new routine or a supported ST/SCL conversion, start with the
+   [sample specification](../samples/engineering/pump_status.json). Set
+   `schema_version: 1`, `scope: "standard_process"`, `name`, `source`,
+   and the typed `tags`. Set `source` to `siemens`, `abb`, or
+   `rockwell` to identify the body syntax. The builder emits all three
+   target formats. Write one assignment per line. Prefix Siemens local
+   symbols with `#`. Use plain symbols for ABB and Logix, and untyped
+   decimal DINT literals for Logix.
+2. For MELSEC migration, export a text instruction list and run the
+   legacy analyzer. Use its cross-reference and `[VERIFY]` register to
+   review behavior and retain the source rung or step identifiers.
+   [MELSEC migration reference](MELSEC-MIGRATION.md)
+3. Record LD, FBD, SFC, timers, latches, retained state, PID, vendor
+   communications, safety functions, and binary projects as separate
+   engineering work. Identify the source and define the implementation
+   and tests in the target IDE.
+   [IEC 61131-3 programming guide](../gateway/docs/IEC-PROGRAMMING.md)
 
-## Kontrak builder
+## Builder contract
 
-`tags` berisi `name`, `type` (`BOOL` atau `DINT`), dan `role`
-(`input`, `output`, atau `temp`). Setiap tag output ditulis satu kali.
-Data sementara wajib ditulis sebelum dibaca. Daftar assignment dievaluasi
-sesuai urutan source pada setiap scan, tanpa state yang dipertahankan.
+Each entry in `tags` declares a `name`, `type` (`BOOL` or `DINT`), and
+`role` (`input`, `output`, or `temp`). Assign every output once. Assign
+temporary values before reading them. The generated body preserves source
+assignment order on each scan and carries no state between scans.
 
-| Bentuk | Aturan |
+| Statement | Rule |
 | --- | --- |
-| Assignment langsung | Tipe source dan target sama. Literal `TRUE`/`FALSE` dan DINT bertanda didukung. |
-| `NOT`, `AND`, `OR`, `XOR` | Operasi Boolean. Gunakan temp untuk ekspresi bertingkat. |
-| `=`, `<>`, `<`, `<=`, `>`, `>=` | Hasil BOOL. Kesetaraan menerima tipe yang sama. Pembandingan berurutan memakai DINT. |
-| Baris di luar grammar, nama ganda, write input, atau output tanpa assignment | Builder berhenti dengan penyebab. Tidak ada draft hasil validasi yang gagal. |
+| Direct assignment | The source and target types must match. Supported literals are `TRUE`, `FALSE`, and signed DINT values. |
+| `NOT`, `AND`, `OR`, `XOR` | Use Boolean operands. Split compound expressions across temporary tags. |
+| `=`, `<>`, `<`, `<=`, `>`, `>=` | The result is BOOL. Equality requires matching types. Ordered comparisons require DINT. |
+| Unsupported syntax, duplicate assignment, input write, or unassigned output | The builder returns a validation error before generating drafts. |
 
-Panggil `plc_build_engineering_project` dengan `{"project": {...}}`.
-MCP mengembalikan nama dan isi file tanpa menulis ke disk. Untuk build
-yang bisa diulang di CI, jalankan `rosetta-engineering SPEC --output DIR`
-ke direktori baru. Simpan spec, diff, dan versi generator dalam review
-proyek. Validator H11 memakai penanda umum pada nama/label dan deklarasi
-cakupan hasil review engineer. Nama yang lolos pemeriksaan tidak membuktikan
-bahwa fungsi bebas dari kebutuhan safety.
+Call `plc_build_engineering_project` with `{"project": {...}}`. MCP returns
+file names and contents in memory. For a repeatable build, run
+`rosetta-engineering SPEC --output DIR` with a new output directory.
+Keep the source specification, generated diff, and generator version in
+the project review. H11 checks known safety terms in names and labels.
+The engineer must review the declared scope and classify the function.
+[Safety policy](../SAFETY.md)
 
-### Bawa ke IDE vendor
+## Compile in the vendor IDE
 
-| File | Langkah di workstation engineering |
+| File | Procedure |
 | --- | --- |
-| `siemens.scl` | Tambah sebagai SCL external source di TIA Portal, generate blok, sesuaikan atribut CPU/akses, sambungkan instance ke OB, lalu compile. |
-| `abb.st` | Buat FB ST pada Automation Builder. Salin deklarasi dan body ke bagian yang sesuai, sambungkan instance ke program yang dijadwalkan task, lalu build. |
-| `rockwell.st` | Buat tag scope program atau controller dari `tags.csv`, buat ST routine di Studio 5000, tempel body, lalu panggil rutin sekali dari jalur eksekusi yang tepat dan jalankan Verify. |
-| `tags.csv` | Inventaris deklarasi untuk review dan pembuatan tag. Kolom role menandai fungsi logis tag. Engineering target menentukan scope, koneksi I/O, dan jadwal task. |
+| `siemens.scl` | Add an SCL external source in TIA Portal and generate the block. Confirm CPU and access settings, call an instance from the appropriate OB, and compile. |
+| `abb.st` | Create an ST function block in Automation Builder. Copy the declarations and body, call an instance from a scheduled program, and build. |
+| `rockwell.st` | Create the required program- or controller-scoped tags using `tags.csv`. Paste the body into a Studio 5000 ST routine, call it from the intended execution path, and run Verify. |
+| `tags.csv` | Use the tag inventory during review and tag creation. Select the scope, I/O bindings, and task schedule in the target project. |
 
-## Bangun layar dan integrasikan SCADA
+## Configure HMI and SCADA
 
-Tambahkan `display` pada spec. Isi controller, judul, dan maksimal 32 widget.
-Setiap widget menunjuk tag `input` atau `output` dan satu alias Gateway.
-`alarm_when` menerima `"true"` atau `"false"` pada tag BOOL. Field
-`unit` adalah label tampilan. Scaling ditentukan dari kontrak proyek.
+Add `display` to the project specification. Set the controller, title,
+and up to 32 widgets. Each widget references an input or output tag and
+a Gateway alias. Set `alarm_when` to `"true"` or `"false"` for a BOOL tag.
+The `unit` field labels the display value. Apply the scaling defined in
+the project.
 
-1. Buat binding dari `hmi-bindings.csv`. Gunakan
-   [konfigurasi Gateway](../gateway/config.example.toml) untuk memilih
-   S7 TCP, OPC UA, Modbus TCP, atau Logix CIP. Isi alamat dan tipe dari
-   pemetaan proyek. Untuk lab gunakan satu tag terverifikasi dulu.
-2. Jalankan `plc-gateway --config CONFIG api --hmi hmi.json`, lalu buka
-   `/hmi`. Dengan target fisik, isi token API melalui input pada halaman
-   saat diminta. Token dipakai dalam sesi halaman. Layar menunjukkan
-   data simulator, status baca, alarm Boolean aktif, dan waktu sampel.
-3. Untuk **SCADA kustom**, gunakan skema di `/docs` dan
-   `POST /v1/read`. Periksa `tags[].status`, kualitas dari PLC, dan
-   waktu sumber bila tersedia. Aplikasi pemakai menetapkan batas
-   kedaluwarsa dan kebijakan histori. Polling sekitar dua detik pada
-   HMI demo tidak mewakili periode scan PLC.
-4. Untuk **WinCC, ABB Panel Builder 600, dan FactoryTalk View**, gunakan
-   inventaris binding sebagai basis pembuatan tag dan layar di editor
-   vendor. Pilih driver yang didukung oleh panel/SCADA dan CPU. Verifikasi
-   mapping, jaringan, akses, alarm, dan skala di bench. Jangan memperlakukan
-   inventaris CSV sebagai format impor native.
+1. Use `hmi-bindings.csv` to map aliases. Select S7 TCP, OPC UA, Modbus TCP,
+   or Logix CIP in the [Gateway configuration](../gateway/config.example.toml).
+   Use the project's addresses and types. Start bench testing with one
+   confirmed tag.
+2. Run `plc-gateway --config CONFIG api --hmi hmi.json` and open `/hmi`.
+   For a physical target, enter the Gateway API token when prompted. The
+   page holds it in memory for the session. The display identifies
+   simulated data and shows read status, active Boolean alarms, and the
+   sample time.
+3. For a custom SCADA client, use `POST /v1/read` and the OpenAPI
+   reference at `/docs`. Check `tags[].status`, any quality indication
+   the PLC publishes, and the source timestamp when available. Set data
+   expiry and retention in the client. The HMI schedules another poll
+   about two seconds after each request finishes. Use the PLC task
+   configuration for scan timing.
+4. In WinCC, ABB Panel Builder 600, or FactoryTalk View, use the CSV as a
+   binding inventory. Create tags and screens in the vendor editor,
+   select a driver supported by the CPU and client, and bench-test access,
+   scaling, and alarm behavior.
 
-Sebelum menyerahkan paket, jalankan tes Rosetta/Gateway dan catat 1 skenario
-berhasil serta 1 kondisi data tidak tersedia. Simpan hasil compile/bench
-secara terpisah dari hasil uji simulator. Untuk migrasi, tambahkan bukti
-perilaku baseline dan versi hasil pada skenario uji yang sama.
+Before handover, run both test suites and record a successful case and a
+data-unavailable case. Record compile and bench evidence separately from
+simulator results. For migration, run the baseline and converted version
+against the same test scenarios.

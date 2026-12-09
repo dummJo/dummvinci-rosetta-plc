@@ -1,36 +1,33 @@
 # DummVinci Rosetta PLC
 
-**Pemrograman PLC, konversi rutin, komunikasi, dan HMI/SCADA**
+Rosetta 0.3.0 generates draft PLC source from typed routine specifications and
+analyzes MELSEC exports for migration. PLC Gateway 0.2.0 reads live controller
+tags for HMI and SCADA. Both provide a command-line interface and a Model
+Context Protocol (MCP) server. The project is under development and uses the
+[MIT license](LICENSE).
 
-Rosetta **0.3.0** · PLC Gateway **0.2.0** · MIT · R&D
+## Supported workflows
 
-Rosetta menghasilkan artefak engineering yang bisa ditelusuri dari source dan
-diverifikasi di IDE vendor. PLC Gateway membaca tag runtime untuk monitoring
-dan integrasi. Keduanya dapat dipanggil oleh AI lewat MCP atau dijalankan dari
-terminal.
-
-## Cakupan saat ini
-
-| Kebutuhan | Yang tersedia | Verifikasi di target |
+| Workflow | Output | Target verification |
 | --- | --- | --- |
-| **Pemrograman Siemens** | Draft blok SCL untuk TIA Portal dari spesifikasi rutin bertipe. | Generate blok di TIA Portal, sambungkan ke OB, lalu compile dan uji. |
-| **Pemrograman ABB** | Draft FB Structured Text untuk AC500 V3/Automation Builder. Termasuk contoh telemetri AC500–VSD ABB. | Tambahkan POU, hubungkan ke task, petakan I/O, lalu compile dan uji. |
-| **Pemrograman Allen-Bradley / Rockwell** | Draft rutin Logix ST dan inventaris tag bertipe untuk Studio 5000. | Buat tag dan rutin pada scope yang benar, lalu verifikasi di Studio 5000. |
-| **Konversi Siemens ↔ ABB ↔ Rockwell** | Rutin ST/SCL sederhana berisi assignment bertipe BOOL/DINT, operasi Boolean, dan pembandingan. Tipe, simbol dan urutan assignment diverifikasi. | Uji hasil sebelum/sesudah pada input dan kondisi startup yang sama. |
-| **Migrasi Mitsubishi MELSEC** | Baca ekspor IL GX Developer/GX Works, xref, register `[VERIFY]`, draft ABB ST/PLCopen, dan seed Siemens SCL. | Tinjau semantik, kompilasi dan uji I/O di toolchain vendor. |
-| **Komunikasi PLC** | Siemens S7 TCP dan OPC UA, ABB Modbus TCP dan OPC UA, dan Rockwell Logix CIP. Gateway menyediakan HTTP, CLI, dan MCP baca-saja. | Cocokkan alamat, akses, tipe, firmware, unit, scaling, dan nilai referensi. |
-| **HMI dan SCADA** | HMI web baca-saja dari manifest, inventaris binding CSV, status alarm Boolean aktif, dan REST API untuk aplikasi monitoring. | Hubungkan alias ke tag aktual. Gunakan tool HMI vendor untuk proyek WinCC, Panel Builder 600, atau FactoryTalk View. |
+| Siemens SIMATIC | An SCL function block for TIA Portal. | Generate the block, call an instance from the appropriate organization block, and compile. |
+| ABB AC500 V3 | An IEC Structured Text (ST) function block for Automation Builder. | Add the program organization unit (POU), schedule its call, map I/O, and build. |
+| Allen-Bradley / Rockwell Logix | An ST routine body and a typed tag inventory for Studio 5000. | Create tags in the intended scope, add the routine, and run Verify. |
+| Routine conversion between Siemens, ABB, and Rockwell | A bounded ST/SCL routine body with typed `BOOL` and `DINT` assignments, Boolean operators, and comparisons. | Compare the original and generated routines under the same inputs and startup conditions. |
+| Mitsubishi MELSEC migration | Device cross-references, a `[VERIFY]` register, draft ABB ST and PLCopen XML, and a Siemens SCL skeleton. | Review semantics and compile the draft in the target vendor IDE. |
+| PLC communications | Read-only tag access over S7 TCP, OPC UA, Modbus TCP, and Logix CIP through REST, CLI, or MCP. | Check addressing, permissions, firmware, types, scaling, and reference values. |
+| HMI and SCADA | A read-only web HMI, a CSV binding inventory, active Boolean alarm states, and a REST read API. | Verify tag bindings on the bench. Build native projects in WinCC, ABB Panel Builder 600, or FactoryTalk View. |
 
-Cakupan konversi portabel adalah **body rutin yang dipilih**, dengan deklarasi
-tag dari engineer. Format proyek vendor seperti `.apXX`, `.acd`, dan
-`.project`, serta LD/FBD/SFC, timer, retensi, blok komunikasi, dan perpindahan
-task memerlukan workflow migrasi tersendiri. HMI menampilkan kondisi alarm saat
-ini. Historian, acknowledgement, kontrol operator, serta format proyek HMI
-vendor berada di toolchain target.
+Portable conversion accepts a selected routine body and tag declarations.
+Migration of binary projects, LD, FBD, SFC, timers, retained state, vendor
+communication blocks, or task scheduling requires a separate engineering
+workflow. Configure historians, alarm acknowledgment, and operator control in
+the target SCADA or HMI toolchain.
 
-## Coba dari satu contoh
+## Run the demo
 
-Dari root checkout, jalankan kompilasi offline dan buka HMI dengan data simulasi.
+From the repository root, generate the PLC drafts and start the HMI with
+synthetic values.
 
 ```bash
 uv venv --python 3.12 .venv-rosetta
@@ -41,46 +38,52 @@ uv sync --project gateway --locked
 uv run --project gateway --locked plc-gateway --config samples/engineering/gateway.demo.toml api --hmi build/pump/hmi.json
 ```
 
-Di Windows buat `build` dengan `New-Item -ItemType Directory -Force build`, lalu gunakan
-`.venv-rosetta/Scripts/python.exe` dan `.venv-rosetta/Scripts/rosetta-engineering.exe`.
-HMI tersedia di `http://127.0.0.1:3000/hmi`, REST API di
-`http://127.0.0.1:3000/docs`. Konfigurasi ini hanya memuat data sintetis.
-Output CLI mencakup tiga draft PLC, `tags.csv`, `hmi.json`, dan
-`hmi-bindings.csv`.
+On Windows PowerShell, create `build` with
+`New-Item -ItemType Directory -Force build`. Use
+`.venv-rosetta/Scripts/python.exe` and
+`.venv-rosetta/Scripts/rosetta-engineering.exe`.
 
-## Panggil dari AI
+Open the [HMI](http://127.0.0.1:3000/hmi) or the
+[OpenAPI reference](http://127.0.0.1:3000/docs). The build writes three PLC
+drafts, `tags.csv`, `hmi.json`, and `hmi-bindings.csv` into the new output
+directory.
 
-| Tujuan | Server dan tool |
+## MCP tools
+
+| Task | Server and call |
 | --- | --- |
-| Buat atau konversi rutin portabel dan hasilkan kontrak HMI | Rosetta · `plc_build_engineering_project`, dengan JSON `{"project": {...}}`. |
-| Analisis ekspor MELSEC | Rosetta · `plc_parse_melsec` → `plc_flag_semantics`, `plc_device_xref`, `plc_generate_report`. |
-| Baca tag runtime | Gateway · `plc_list_controllers` → `plc_read_tags`, dengan `{"request":{"controller":"...","tags":["..."]}}`. |
+| Generate portable PLC drafts and HMI bindings | Rosetta, `plc_build_engineering_project` with the `project` input. |
+| Analyze a MELSEC export | Rosetta, `plc_parse_melsec`, followed by `plc_flag_semantics`, `plc_device_xref`, and `plc_generate_report`. |
+| Read runtime tags | Gateway, `plc_list_controllers` and then `plc_read_tags` with `{"request":{"controller":"abb-demo","tags":["pressure_bar"]}}`. |
 
-[Playbook engineering dan kontrak otomasi](docs/ENGINEERING-AUTOMATION.md)
-menentukan input, hasil, batas konversi, dan gate review. [Panduan instalasi
-kedua MCP](gateway/docs/ENGINEERING.md), [standar pemrograman IEC dan
-FAT/SAT](gateway/docs/IEC-PROGRAMMING.md), serta [contoh ABB Drive
-Library](gateway/examples/abb_ac500_vsd/README.md) menyediakan prosedur per
-tahap.
+Use the [engineering automation playbook](docs/ENGINEERING-AUTOMATION.md) for
+the input format, supported statements, and vendor IDE steps. The
+[integration guide](gateway/docs/ENGINEERING.md) covers setup for both MCP
+servers. See the [IEC 61131-3 guide](gateway/docs/IEC-PROGRAMMING.md) for project
+structure and acceptance testing, and the
+[ABB drive example](gateway/examples/abb_ac500_vsd/README.md) for AC500
+telemetry.
 
-## Review, uji, dan serah terima
+## Review and acceptance
 
-1. Bekukan revisi source, I/O list, model CPU, firmware, IDE dan library.
-2. Kaitkan setiap tag ke alamat sumber, tipe, unit, scaling, dan nilai
-   referensi. Simpan ketidakpastian di register `[VERIFY]`.
-3. Kompilasi di IDE vendor. Bandingkan perilaku dengan baseline untuk setiap
-   skenario normal, abnormal, startup dan recovery. Ukur scan time sebelum
-   dan sesudah bila tujuan proyek adalah optimasi.
-4. Catat hasil simulator, bench, FAT/SAT, dan cold I/O checkout sesuai
-   kebutuhan proyek. H11 dan fungsi keselamatan mengikuti
-   [jalur engineering safety](SAFETY.md).
+1. Record the source revision, I/O list, CPU, firmware, IDE, and library versions.
+2. Trace tags to source addresses, types, units, scaling, and reference
+   values. Enter unresolved assumptions in the `[VERIFY]` register.
+3. Compile in the vendor IDE. Compare behavior with the baseline under
+   normal operation, faults, startup, and recovery. Measure scan time
+   before and after changes when performance is a project requirement.
+4. Record simulator and bench results separately. Capture the factory
+   acceptance test (FAT), site acceptance test (SAT), and cold I/O checkout
+   required by the project. Follow the [safety policy](SAFETY.md) for H11
+   findings and safety functions.
 
 ```bash
 bash scripts/verify.sh
 uv run --project gateway --locked pytest -q gateway/tests
 ```
 
-Tes mencakup konversi rutin portabel, MCP, HMI/REST, simulasi protokol
-S7/Modbus/OPC UA dan tiruan driver Logix. Kompilasi vendor dan uji CPU fisik
-dicatat terpisah. [Referensi migrasi MELSEC](docs/MELSEC-MIGRATION.md) dan
-[status fitur](feature_list.json) menyimpan detail serta hasil yang tersedia.
+The suites cover portable routine conversion, MCP, REST, HMI configuration,
+local S7/Modbus/OPC UA servers, and a mocked Logix driver. Vendor IDE
+compilation and physical controller tests remain open for the examples.
+See the [MELSEC migration reference](docs/MELSEC-MIGRATION.md) and
+[feature evidence](feature_list.json) for the scope of each test result.

@@ -1,14 +1,18 @@
-# R&D gateway PLC
+# PLC Gateway R&D record
 
-Status awal 9 Desember 2026, WIB. Gateway 0.1.0 menyediakan pembacaan tag. Layer analisis program tetap mengikuti IR Rosetta dan hasil kompilasi di IDE vendor.
+Baseline recorded on 2026-12-09 for Gateway 0.1.0. The tests below cover
+runtime tag reads. Use the Rosetta IR and vendor IDE results to assess
+program behavior.
 
-## Bukti protokol
-
-| Jalur | Bukti baseline | Target bench |
+| Interface | Baseline evidence | Open bench check |
 | --- | --- | --- |
-| Rockwell Logix via CIP | Tiruan driver pycomm3, termasuk batch, tag tunggal, dan kegagalan sebagian. | Buktikan route/slot pada satu ControlLogix atau CompactLogix. Uji tag scope controller dan program, nilai BOOL/DINT, dan tag hilang atau akses dibatasi. |
-| Siemens S7 TCP | Server S7 lokal, pembacaan BOOL dan UINT, serta kegagalan DB hilang. | Cocokkan nilai satu DB beralamat absolut dengan watch table pada CPU uji. |
-| Siemens atau ABB via OPC UA | Server lokal dengan endpoint anonim dan sesi Basic256Sha256 SignAndEncrypt. | Baca satu Node ID yang dipublikasikan. Untuk Siemens, sertakan satu tag dari DB optimized jika didukung CPU dan proyek. |
-| ABB Modbus TCP | Server lokal dengan unit ID, input/holding register, float, word order, dan offset salah. | Cocokkan unit ID, offset, tipe, urutan word, scaling, dan nilai referensi pada AC500 uji. |
+| Rockwell Logix CIP | Mocked pycomm3 driver for batch reads, single reads, and partial failure. | Confirm route and slot on a ControlLogix or CompactLogix. Read controller- and program-scoped BOOL and DINT tags. Check missing tags or denied read access. |
+| Siemens S7 TCP | Local S7 server with BOOL and UINT reads and a missing data block. | Compare an absolutely addressed data block against a watch table on the test CPU. |
+| Siemens or ABB OPC UA | Local server with anonymous access and a `Basic256Sha256` session using `SignAndEncrypt`. | Read a published node. On Siemens, include a tag from an optimized data block if the CPU and project support it. |
+| ABB Modbus TCP | Local server with unit ID, input and holding registers, float decoding, word order, and an invalid offset. | Compare unit ID, offset, type, word order, scaling, and value against the AC500 reference. |
 
-Mulai dari satu alias per controller. Setelah koneksi pertama, ulangi untuk nilai bertipe, tag hilang, dan pemulihan setelah koneksi putus. Catat CPU, firmware, revisi proyek, versi gateway, kondisi tes, nilai yang diharapkan, hasil aktual, serta alat referensi. Nilai runtime membantu verifikasi. Kesetaraan per scan tetap diuji lewat simulasi atau bench dengan skenario input terkontrol.
+Start with one alias per controller. After the first read, test a typed
+value, a missing tag, and recovery after a disconnect. Record CPU,
+firmware, project revision, Gateway version, test conditions, expected
+value, observed value, and the reference tool. Verify scan-by-scan
+equivalence in simulation or on the bench with controlled inputs.
