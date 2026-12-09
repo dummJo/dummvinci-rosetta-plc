@@ -2,8 +2,9 @@
 
 Rosetta 0.3.0 generates draft PLC source from typed routine specifications and
 analyzes MELSEC exports for migration. PLC Gateway 0.2.0 reads live controller
-tags for HMI and SCADA. Both provide a command-line interface and a Model
-Context Protocol (MCP) server. The project is under development and uses the
+tags for HMI and SCADA. The portable engineering compiler runs in Rust and
+provides a command-line interface and a Model Context Protocol (MCP) server.
+The project is under development and uses the
 [MIT license](LICENSE).
 
 ## Supported workflows
@@ -26,22 +27,17 @@ the target SCADA or HMI toolchain.
 
 ## Run the demo
 
-From the repository root, generate the PLC drafts and start the HMI with
-synthetic values.
+From the repository root, use Rust 1.88 or later to generate the PLC drafts.
+Then start the Gateway demo with synthetic values.
 
 ```bash
-uv venv --python 3.12 .venv-rosetta
-uv pip install --python .venv-rosetta/bin/python -e .
-mkdir -p build
-.venv-rosetta/bin/rosetta-engineering samples/engineering/pump_status.json --output build/pump
+cargo build --release --locked
+target/release/rosetta-engineering build samples/engineering/pump_status.json --output pump-draft
 uv sync --project gateway --locked
-uv run --project gateway --locked plc-gateway --config samples/engineering/gateway.demo.toml api --hmi build/pump/hmi.json
+uv run --project gateway --locked plc-gateway --config samples/engineering/gateway.demo.toml api --hmi pump-draft/hmi.json
 ```
 
-On Windows PowerShell, create `build` with
-`New-Item -ItemType Directory -Force build`. Use
-`.venv-rosetta/Scripts/python.exe` and
-`.venv-rosetta/Scripts/rosetta-engineering.exe`.
+On Windows PowerShell, use `target/release/rosetta-engineering.exe`.
 
 Open the [HMI](http://127.0.0.1:3000/hmi) or the
 [OpenAPI reference](http://127.0.0.1:3000/docs). The build writes three PLC
@@ -52,14 +48,14 @@ directory.
 
 | Task | Server and call |
 | --- | --- |
-| Generate portable PLC drafts and HMI bindings | Rosetta, `plc_build_engineering_project` with the `project` input. |
-| Analyze a MELSEC export | Rosetta, `plc_parse_melsec`, followed by `plc_flag_semantics`, `plc_device_xref`, and `plc_generate_report`. |
+| Generate portable PLC drafts and HMI bindings | [Rust engineering server](docs/RUST-ENGINEERING.md), `plc_build_engineering_project` with the `project` input. |
+| Analyze a MELSEC export | Rosetta Python server, `plc_parse_melsec`, followed by `plc_flag_semantics`, `plc_device_xref`, and `plc_generate_report`. |
 | Read runtime tags | Gateway, `plc_list_controllers` and then `plc_read_tags` with `{"request":{"controller":"abb-demo","tags":["pressure_bar"]}}`. |
 
 Use the [engineering automation playbook](docs/ENGINEERING-AUTOMATION.md) for
 the input format, supported statements, and vendor IDE steps. The
-[integration guide](gateway/docs/ENGINEERING.md) covers setup for both MCP
-servers. See the [IEC 61131-3 guide](gateway/docs/IEC-PROGRAMMING.md) for project
+[integration guide](gateway/docs/ENGINEERING.md) covers the legacy Rosetta
+and Gateway MCP setup. See the [IEC 61131-3 guide](gateway/docs/IEC-PROGRAMMING.md) for project
 structure and acceptance testing, and the
 [ABB drive example](gateway/examples/abb_ac500_vsd/README.md) for AC500
 telemetry.
@@ -78,6 +74,7 @@ telemetry.
    findings and safety functions.
 
 ```bash
+cargo test --locked
 bash scripts/verify.sh
 uv run --project gateway --locked pytest -q gateway/tests
 ```

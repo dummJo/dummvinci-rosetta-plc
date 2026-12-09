@@ -36,7 +36,9 @@ deliberately conservative — it flags for a human, it never clears.
 """
 from __future__ import annotations
 
+import json
 import re
+from importlib.resources import files
 from typing import Any
 
 from ..ir import Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS
@@ -51,17 +53,9 @@ SEVERITY = {"BLOCKER": 3, "MAJOR": 2, "MINOR": 1}
 # terms ("limit switch", "brake", "reset") are intentionally NOT here — only
 # terms that denote a safety-instrumented function.
 _SAFETY_PATTERNS: list[tuple[str, str]] = [
-    (r"\b(EMERGENCY|E[\s\-]?STOP|ESTOP|EMG|ESD)\b", "emergency-stop"),
-    (r"\b(SAFETY|SAFE\s*TORQUE|STO|SIL[\s\-]?\d?|FAIL[\s\-]?SAFE|"
-     r"PROFISAFE|F[\s\-]?DI|F[\s\-]?DO)\b", "safety-function"),
-    (r"\b(OVER\s*LOAD|OVERLOAD|LOAD\s*MOMENT|LMI|MOPS|AOPS|"
-     r"OVER\s*HOIST|OVERHOIST|ANTI[\s\-]?TWO[\s\-]?BLOCK|TWO[\s\-]?BLOCK|"
-     r"A2B|SLACK\s*ROPE|OVER\s*SPEED|OVERSPEED|OVER\s*TRAVEL|OVERTRAVEL|"
-     r"LOAD\s*CELL|DEAD[\s\-]?MAN|DEADMAN)\b", "crane-load-safety"),
-    (r"\b(LIGHT\s*CURTAIN|MUTING|SAFETY\s*GATE|GUARD\s*DOOR|INTERLOCK|"
-     r"TWO[\s\-]?HAND|ENABLE\s*SWITCH|SAFETY\s*MAT|SAFETY\s*RELAY)\b",
-     "guard-interlock"),
-    (r"\b(WATCH\s*DOG|WATCHDOG|WDT)\b", "watchdog"),
+    tuple(item) for item in json.loads(
+        files(__package__).joinpath("safety_patterns.json").read_text(encoding="utf-8")
+    )
 ]
 _SAFETY_RX = [(re.compile(p, re.IGNORECASE), cat) for p, cat in _SAFETY_PATTERNS]
 

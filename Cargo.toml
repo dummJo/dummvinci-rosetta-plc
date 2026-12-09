@@ -1,0 +1,37 @@
+[package]
+name = "rosetta-engineering-rs"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/dummJo/dummvinci-rosetta-plc"
+description = "Offline PLC engineering compiler and MCP server for Rosetta"
+include = [
+    "/rust/**",
+    "/src/plc_mcp/analysis/safety_patterns.json",
+    "/README.md",
+    "/LICENSE",
+    "/docs/RUST-ENGINEERING.md",
+    "/samples/engineering/pump_status.json",
+]
+
+[lib]
+name = "rosetta_engineering"
+path = "rust/src/lib.rs"
+
+[[bin]]
+name = "rosetta-engineering"
+path = "rust/src/main.rs"
+
+[[test]]
+name = "engineering"
+path = "rust/tests/engineering.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+regex = "1.11"
+rmcp = { version = "3.12.1", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros"] }

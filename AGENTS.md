@@ -16,5 +16,7 @@ and [Gateway instructions](gateway/AGENTS.md) for changes to either package.
 - Record source generation, vendor IDE compilation, simulation, and bench
   validation separately. Gateway simulation covers telemetry and display
   behavior.
+- For Rust changes, run `cargo fmt --all -- --check`, `cargo test --locked`,
+  and the [artifact parity check](docs/RUST-ENGINEERING.md#verify-parity).
 - Before handover, run `bash scripts/verify.sh` and
   `uv run --project gateway --locked pytest -q gateway/tests`.
