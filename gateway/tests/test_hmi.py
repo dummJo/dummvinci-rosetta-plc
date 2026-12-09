@@ -34,6 +34,7 @@ def test_hmi_pages_and_authenticated_read():
 
     headers = {"Authorization": "Bearer secret"}
     config = client.get("/hmi/manifest", headers=headers).json()
+    assert "generated_by" not in config
     tags = [widget["alias"] for widget in config["widgets"]]
     response = client.post("/v1/read", headers=headers, json={
         "controller": config["controller"], "tags": tags,
@@ -51,3 +52,9 @@ def test_gateway_works_without_hmi():
     client = TestClient(create_app(dashboard_gateway()))
     assert client.get("/health").status_code == 200
     assert client.get("/hmi").status_code == 404
+
+
+def test_hmi_preserves_generator_attribution():
+    manifest = dashboard_manifest().model_copy(update={"generated_by": "DummVinci™ Rosetta PLC"})
+    client = TestClient(create_app(dashboard_gateway(), hmi=manifest))
+    assert client.get("/hmi/manifest").json()["generated_by"] == "DummVinci™ Rosetta PLC"

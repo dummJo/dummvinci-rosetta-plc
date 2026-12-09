@@ -36,7 +36,9 @@ advertised to the client.
 
 For a smaller MCP response, set
 `options: {"targets":["siemens"],"include_hmi":false}`. File contents appear
-in `structuredContent`, and the text response lists their names. Set
+in `structuredContent`, and the text response lists their names. The
+server prefixes requested progress notifications with `DummVinci™`.
+[Artifact attribution](ENGINEERING-AUTOMATION.md#progress-and-artifact-attribution) describes the file formats. Set
 `text_artifacts: true` if the client only consumes text content. Validation
 errors carry a code and message, plus a source line for routine errors.
 Target selection affects output only. The engine still validates the

@@ -55,6 +55,19 @@ H11 checks known safety terms in names and labels.
 The engineer must review the declared scope and classify the function.
 [Safety policy](../SAFETY.md)
 
+## Progress and artifact attribution
+
+When the MCP client requests progress notifications, each message starts
+with `DummVinci™`. Source drafts carry the mark in a comment. Both CSV
+inventories include a final `generated_by` column. The HMI manifest
+includes `generated_by`, which the Gateway shows in its footer. Use the
+Gateway from the same checkout to load branded manifests. The Gateway
+also accepts manifests without the optional field.
+
+Legacy MELSEC migration drafts include the mark in ST and SCL comments, a PLCopen
+XML comment, and the report's generator field. Report authorship remains
+available in `Prepared by`.
+
 ## Compile in the vendor IDE
 
 | File | Procedure |

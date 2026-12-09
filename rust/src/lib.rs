@@ -8,6 +8,10 @@ use routine::{SymbolTable, parse_body};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub const TRADEMARK: &str = "DummVinci™";
+const GENERATOR: &str = "DummVinci™ Rosetta PLC";
+const DRAFT_HEADER: &str = "// DummVinci™ Rosetta PLC | Engineering draft";
+
 pub type Artifacts = BTreeMap<String, String>;
 
 /// Check the complete project before emitting any selected artifact.
@@ -25,9 +29,12 @@ pub fn build_project(project: &Project, options: &BuildOptions) -> Result<Artifa
         );
     }
 
-    let mut inventory = String::from("name,type,role\n");
+    let mut inventory = String::from("name,type,role,generated_by\n");
     for tag in &project.tags {
-        inventory.push_str(&format!("{},{},{}\n", tag.name, tag.kind, tag.role));
+        inventory.push_str(&format!(
+            "{},{},{},{GENERATOR}\n",
+            tag.name, tag.kind, tag.role
+        ));
     }
     artifacts.insert("tags.csv".into(), inventory);
 
@@ -46,6 +53,7 @@ struct Manifest<'a> {
     controller: &'a str,
     title: &'a str,
     widgets: Vec<DisplayWidget<'a>>,
+    generated_by: &'static str,
 }
 
 #[derive(Serialize)]
@@ -65,7 +73,7 @@ fn display_files(
     let Some(display) = &project.display else {
         return Ok(None);
     };
-    let mut bindings = String::from("controller,alias,program_tag,type\n");
+    let mut bindings = String::from("controller,alias,program_tag,type,generated_by\n");
     let mut aliases = BTreeSet::new();
     let mut widgets = Vec::new();
     for widget in &display.widgets {
@@ -97,7 +105,7 @@ fn display_files(
             alarm_when: widget.alarm_when,
         });
         bindings.push_str(&format!(
-            "{},{},{},{}\n",
+            "{},{},{},{},{GENERATOR}\n",
             display.controller, widget.alias, tag.name, tag.kind
         ));
     }
@@ -106,6 +114,7 @@ fn display_files(
         controller: &display.controller,
         title: display.title.trim(),
         widgets,
+        generated_by: GENERATOR,
     };
     let json = serde_json::to_string_pretty(&manifest)
         .expect("the manifest contains only serializable fields");

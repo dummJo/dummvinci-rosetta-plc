@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import Field
 
 from .config import Alias, Name, Settings
@@ -24,6 +24,7 @@ class HmiManifest(Settings):
     schema_version: Literal[1]
     controller: Alias
     title: Name
+    generated_by: Name | None = None
     widgets: list[Widget] = Field(min_length=1, max_length=32)
 
     def validate_controller(self, gateway: Gateway) -> None:
@@ -56,6 +57,7 @@ def mount_hmi(app: FastAPI, manifest: HmiManifest, authorize, gateway: Gateway) 
     def stylesheet():
         return FileResponse(ASSETS / "screen.css", media_type="text/css")
 
-    @app.get("/hmi/manifest", dependencies=[Depends(authorize)])
-    def configuration() -> HmiManifest:
-        return manifest
+    @app.get("/hmi/manifest", dependencies=[Depends(authorize)], response_model=HmiManifest)
+    def configuration() -> JSONResponse:
+        excluded = {"generated_by"} if manifest.generated_by is None else None
+        return JSONResponse(manifest.model_dump(mode="json", exclude=excluded))

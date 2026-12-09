@@ -45,6 +45,7 @@ def test_iomap():
 def test_emit_st_and_lint():
     p = _prog()
     st = emit_st(p, flag_semantics(p))
+    assert "DummVinci™" in st
     assert "tT99(IN :=" in st and "PT := T#100ms" in st
     assert "tT40(IN :=" in st and "DINT_TO_TIME" in st
     assert "(R5119 = 1374)" in st
@@ -63,7 +64,11 @@ def test_counter_ctu():
 def test_report():
     from plc_mcp.analysis.report import generate_report
     p = _prog()
-    rep = generate_report(p, project="JMR test")
+    rep = generate_report(p, project="JMR test", prepared_by="Example engineer")
+    assert "DummVinci™" in rep and "Example engineer" in rep
+    rep = generate_report(p, project="Line A\nRevision 2", prepared_by="Delta | Controls\nQA & Test")
+    assert "# PLC Migration Analysis Report — Line A Revision 2" in rep
+    assert r"| Prepared by | Delta \| Controls QA &amp; Test |" in rep
     assert "hazard register" in rep.lower()
     assert "H1-ALWAYS-OFF-SERIES" in rep
     assert "Sign-off" in rep
@@ -72,9 +77,16 @@ def test_plcopen_and_scl():
     p = _prog()
     st = emit_st(p, flag_semantics(p))
     xml = emit_plcopen_xml(st)
+    from xml.etree import ElementTree
+    ElementTree.fromstring(xml)
+    assert "DummVinci™" in xml
+    output = emit_plcopen_xml(st, 'Area "A" & B', 'Line "1"')
+    root = ElementTree.fromstring(output)
+    assert root.find("{*}contentHeader").get("name") == 'Line "1"'
+    assert root.find(".//{*}pou").get("name") == 'Area "A" & B'
     assert xml.startswith("<?xml") and "plcopen" in xml
     scl = emit_scl(st)
-    assert "FUNCTION_BLOCK" in scl
+    assert "FUNCTION_BLOCK" in scl and "DummVinci™" in scl
 
 def test_no_safety_false_positive_on_process_sample():
     # The centrifugal golden sample has NO safety-instrumented function.

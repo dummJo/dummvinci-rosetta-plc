@@ -1,11 +1,15 @@
 use clap::{Parser, Subcommand};
 use rmcp::{
-    ServerHandler, ServiceExt,
+    RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolResult, ContentBlock, Implementation, ProgressNotificationParam,
+        ServerCapabilities, ServerConfig,
+    },
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
-use rosetta_engineering::{BuildOptions, Project, Vendor, build_project};
+use rosetta_engineering::{BuildOptions, Project, TRADEMARK, Vendor, build_project};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
@@ -72,15 +76,27 @@ impl EngineeringServer {
             open_world_hint = false
         )
     )]
-    fn build(&self, Parameters(request): Parameters<BuildRequest>) -> CallToolResult {
-        match build_project(&request.project, &request.options) {
+    async fn build(
+        &self,
+        Parameters(request): Parameters<BuildRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        report_progress(&context, 1.0, "Engineering build started").await;
+        let artifacts = build_project(&request.project, &request.options);
+        let status = if artifacts.is_ok() {
+            "Engineering build complete"
+        } else {
+            "Engineering build failed"
+        };
+        report_progress(&context, 2.0, status).await;
+        match artifacts {
             Ok(artifacts) => {
                 let structured = serde_json::json!(artifacts);
                 let text = if request.text_artifacts {
                     structured.to_string()
                 } else {
                     format!(
-                        "Generated: {}",
+                        "{TRADEMARK} | Generated: {}",
                         artifacts
                             .keys()
                             .map(String::as_str)
@@ -94,6 +110,15 @@ impl EngineeringServer {
             }
             Err(error) => CallToolResult::structured_error(serde_json::json!(error)),
         }
+    }
+}
+
+async fn report_progress(context: &RequestContext<RoleServer>, step: f64, status: &str) {
+    if let Some(token) = context.meta.get_progress_token() {
+        let progress = ProgressNotificationParam::new(token, step)
+            .with_total(2.0)
+            .with_message(format!("{TRADEMARK} | {status}"));
+        let _ = context.peer.notify_progress(progress).await;
     }
 }
 

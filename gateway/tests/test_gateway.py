@@ -114,15 +114,40 @@ def test_mcp_stdio():
                 await session.initialize()
                 tools = await session.list_tools()
                 assert {tool.name for tool in tools.tools} == {"plc_read_tags", "plc_list_controllers"}
+                progress = []
+
+                async def collect(step, total, message):
+                    progress.append((step, total, message))
+
                 result = await session.call_tool("plc_read_tags", {"request": {
                     "controller": "abb-demo", "tags": ["pressure_bar"],
-                }})
+                }}, progress_callback=collect)
+                assert [step for step, _, _ in progress] == [1, 2]
+                assert all(total == 2 and message.startswith("DummVinci™") for _, total, message in progress)
                 assert not result.isError
                 assert result.structuredContent["tags"][0]["value"] == 3.25
+                progress.clear()
                 error = await session.call_tool("plc_read_tags", {"request": {
                     "controller": "absent", "tags": ["pressure_bar"],
-                }})
+                }}, progress_callback=collect)
+                assert progress[-1][2] == "DummVinci™ | PLC tag read failed"
                 assert error.isError
                 assert "unknown_controller" in error.content[0].text
 
     asyncio.run(round_trip())
+
+
+def test_progress_transport_does_not_mask_gateway_errors():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from plc_gateway.mcp_service import branded_progress
+
+    async def run():
+        ctx = SimpleNamespace(report_progress=AsyncMock(side_effect=BrokenPipeError()))
+        with pytest.raises(ValueError, match="original read error"):
+            async with branded_progress(ctx, "PLC tag read"):
+                raise ValueError("original read error")
+        assert ctx.report_progress.call_count == 2
+
+    asyncio.run(run())
