@@ -1,15 +1,16 @@
 import json, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+from _util import run_module
 from plc_mcp.parsers.melsec import parse_melsec_il
 from plc_mcp.analysis.xref import build_xref
-from plc_mcp.analysis.semantics import flag_semantics
+from plc_mcp.analysis.semantics import EmissionRefused, flag_semantics
 from plc_mcp.analysis.iomap import map_io
 from plc_mcp.emitters.st import emit_st
 from plc_mcp.emitters.plcopen import emit_plcopen_xml, emit_scl, lint_st
 
 SRC = (pathlib.Path(__file__).resolve().parents[1] /
-       "samples/centrifugal_excerpt.il").read_text()
+       "samples/process_excerpt.il").read_text()
 
 def _prog():
     return parse_melsec_il(SRC, name="TEST")
@@ -50,16 +51,17 @@ def test_emit_st_and_lint():
     assert "tT40(IN :=" in st and "DINT_TO_TIME" in st
     assert "(R5119 = 1374)" in st
     assert "TODO [H1-ALWAYS-OFF-SERIES" in st
-    assert "R5100 := R5100 + 1" in st
+    # D+P K1 R5100: once per edge, on the pair R5100:R5101
+    assert "rtS2452(CLK := (M623 AND M7));" in st
+    assert "IF rtS2452.Q THEN diS2452 := " in st and "R5101 := " in st
     res = lint_st(st)
     assert not [i for i in res["issues"] if "mismatch" in i], res["issues"]
 
-def test_counter_ctu():
+def test_counter_is_explicit_logic():
     p = _prog()
     st = emit_st(p, flag_semantics(p))
-    assert "cC10(CU :=" in st and "PV := D279" in st
-    assert "cC10 : CTU;" in st
-    assert "cC10 : TON" not in st
+    assert "cC10_Q := (cC10_CV >= D279);" in st
+    assert "cC10_CV : INT;" in st and "CTU" not in st
 
 def test_report():
     from plc_mcp.analysis.report import generate_report
@@ -80,17 +82,17 @@ def test_plcopen_and_scl():
     from xml.etree import ElementTree
     ElementTree.fromstring(xml)
     assert "DummVinci™" in xml
-    output = emit_plcopen_xml(st, 'Area "A" & B', 'Line "1"')
+    output = emit_plcopen_xml(st, "Area_A", 'Line "1" & B')
     root = ElementTree.fromstring(output)
-    assert root.find("{*}contentHeader").get("name") == 'Line "1"'
-    assert root.find(".//{*}pou").get("name") == 'Area "A" & B'
+    assert root.find("{*}contentHeader").get("name") == 'Line "1" & B'
+    assert root.find(".//{*}pou").get("name") == "Area_A"
     assert xml.startswith("<?xml") and "plcopen" in xml
     scl = emit_scl(st)
     assert "FUNCTION_BLOCK" in scl and "DummVinci™" in scl
 
 def test_no_safety_false_positive_on_process_sample():
-    # The centrifugal golden sample has NO safety-instrumented function.
-    # H11 must not fire on it (brake/limit-switch/reset are process terms).
+    # process_excerpt.il names no safety-instrumented function: brake,
+    # limit switch and reset are process terms and must not trip H11.
     f = flag_semantics(_prog())
     assert f["summary"]["safety_boundary"] is False
     assert not [fl for fl in f["flags"]
@@ -116,14 +118,23 @@ def test_safety_boundary_detected():
                if fl["code"] == "H11-SAFETY-BOUNDARY")
     assert "SAFETY BOUNDARY HIT" in f["summary"]["verdict"]
 
-def test_safety_banner_in_emitted_st():
+def test_comment_naming_an_interlock_trips_h11():
+    # The original excerpt says "emergency interlock" only in a comment.
+    src = (pathlib.Path(__file__).resolve().parents[1] /
+           "samples/centrifugal_excerpt.il").read_text()
+    s = flag_semantics(parse_melsec_il(src, name="CEN"))["summary"]
+    assert s["safety_boundary"] is True
+    assert s["safety_networks"] == [1403]
+
+def test_safety_program_emits_no_code():
     p = _safety_prog()
-    st = emit_st(p, flag_semantics(p))
-    assert "SAFETY BOUNDARY HIT" in st
-    assert "AC500-S" in st
-    assert "TODO [H11-SAFETY-BOUNDARY" in st
+    try:
+        emit_st(p, flag_semantics(p))
+    except EmissionRefused as e:
+        assert "SAFETY BOUNDARY HIT" in str(e) and "AC500-S" in str(e)
+        assert e.codes == ["H11-SAFETY-BOUNDARY"]
+    else:
+        raise AssertionError("a program with an H11 finding was emitted")
 
 if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn(); print("PASS", name)
+    run_module(globals())

@@ -7,12 +7,13 @@ name = "dummvinci-plc-gateway"
 version = "0.2.0"
 description = "Standalone read-only PLC gateway with REST, MCP and CLI"
 requires-python = ">=3.11"
-license = "MIT"
+license = "LicenseRef-DummVinci-Proprietary"
 license-files = ["LICENSE"]
+classifiers = ["Private :: Do Not Upload"]
 dependencies = [
     "asyncua>=1.1.8,<2",
     "fastapi>=0.115,<1",
-    "mcp>=1.12,<2",
+    "mcp>=1.12,<3",
     "pycomm3>=1.2.14,<2",
     "pydantic>=2.11,<3",
     "pymodbus>=3.11,<3.12",

@@ -2,9 +2,11 @@ use crate::model::{DataType, Role, Tag};
 use crate::{BuildError, DRAFT_HEADER, Project, Vendor};
 use regex::{Captures, Regex, RegexBuilder, RegexSet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use std::fmt::{self, Write};
 use std::sync::LazyLock;
+use unicode_normalization::UnicodeNormalization;
 
+// Keep in step with RESERVED in src/plc_mcp/engineering.py. The parity check proves that Rust refuses every word in it.
 const RESERVED: &str = "
     AND OR XOR NOT MOD TRUE FALSE IF THEN ELSE ELSIF END_IF CASE OF END_CASE
     FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT RETURN EXIT
@@ -13,8 +15,19 @@ const RESERVED: &str = "
     VAR_EXTERNAL END_VAR RETAIN NON_RETAIN CONSTANT ARRAY STRUCT END_STRUCT TYPE
     END_TYPE BOOL BYTE WORD DWORD LWORD INT DINT LINT UINT UDINT ULINT SINT USINT
     REAL LREAL TIME LTIME DATE STRING WSTRING TON TOF CTU CTD CTUD
+    ABS ACOS ACTION ADD ADR ADRINST ANDN AND_THEN ANY ASIN AT ATAN BITADR BLOCK_DB
+    BLOCK_FB BLOCK_FC BLOCK_SDB BLOCK_SFB BLOCK_SFC CAL CALC CALCN CHAR CONST
+    CONTINUE COS COUNTER DATA_BLOCK DATE_AND_TIME DIV DT ELSEIF END_ACTION
+    END_CONST END_DATA_BLOCK END_LABEL END_ORGANIZATION_BLOCK END_REGION EQ EXP
+    EXPT F_TRIG GE GOTO GT INDEXOF INI JMP JMPC JMPCN LABEL LD LDN LE LN LOG LT
+    MAX METHOD MIN MOVE MUL MUX NE NIL OK ORGANIZATION_BLOCK ORN OR_ELSE PARAMS
+    PERSISTENT POINTER R READ_ONLY READ_WRITE REFERENCE REGION RET RETC RETCN ROL
+    ROR RS R_TRIG S S5TIME SEL SHL SHR SIN SIZEOF SQRT SR ST STN SUB SUPER TAN
+    THIS TIMER TIME_OF_DAY TOD TP TRUNC VAR_ACCESS VAR_CONFIG VAR_CONSTANT
+    VAR_STAT VOID XORN
 ";
 const ATOM: &str = r"(?:DINT#-?[0-9]+|-?[0-9]+|#?[A-Za-z][A-Za-z0-9_]*)";
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     RegexBuilder::new(&format!(
         r"\A(?P<target>#?[A-Za-z][A-Za-z0-9_]*)\s*:=\s*(?:(?P<unary>NOT)\s+)?(?P<left>{ATOM})(?:\s*(?P<binary>\b(?:AND|OR|XOR)\b|<>|<=|>=|=|<|>)\s*(?P<right>{ATOM}))?\s*;\z"
@@ -22,9 +35,10 @@ static STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     .unicode(false)
     .case_insensitive(true)
     .build()
-    .unwrap()
+    .expect("valid pattern")
 });
 
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static SAFETY: LazyLock<RegexSet> = LazyLock::new(|| {
     let data = include_str!("../../src/plc_mcp/analysis/safety_patterns.json");
     let patterns: Vec<(String, String)> =
@@ -46,12 +60,13 @@ impl<'a> SymbolTable<'a> {
         let labels = project.display.iter().flat_map(|display| {
             [display.title.as_str(), display.controller.as_str()]
                 .into_iter()
-                .chain(
-                    display
-                        .widgets
-                        .iter()
-                        .flat_map(|widget| [widget.title.as_str(), widget.alias.as_str()]),
-                )
+                .chain(display.widgets.iter().flat_map(|widget| {
+                    [
+                        widget.title.as_str(),
+                        widget.alias.as_str(),
+                        widget.unit.as_deref().unwrap_or_default(),
+                    ]
+                }))
         });
         if names.clone().chain(labels).any(has_safety_marker) {
             return Err(BuildError::new(
@@ -105,19 +120,47 @@ impl<'a> SymbolTable<'a> {
     }
 }
 
+/// Match the text, its NFKC form for full-width and half-width input, and ASCII word forms.
+/// Keep the unsplit form for names such as A2B.
 fn has_safety_marker(text: &str) -> bool {
-    let mut normalized = String::with_capacity(text.len());
-    let mut previous = None;
-    for ch in text.chars() {
-        if ch.is_ascii_uppercase()
-            && previous.is_some_and(|p: char| p.is_ascii_lowercase() || p.is_ascii_digit())
+    let folded: String = text.nfkc().collect();
+    // Decompose accents so that they end a word instead of hiding its last letter.
+    let ascii: String = text
+        .replace(['\u{0130}', '\u{0131}'], "i")
+        .nfkd()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { ' ' })
+        .collect();
+    let words = ascii.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        split_words(&words, false),
+        split_words(&words, true),
+        words,
+        folded,
+        text.to_owned(),
+    ]
+    .iter()
+    .any(|form| SAFETY.is_match(form))
+}
+
+/// Separate digits and capitalized words. Acronym mode also turns `ESTOPReset` into `ESTOP Reset`.
+fn split_words(words: &str, acronyms: bool) -> String {
+    let bytes = words.as_bytes();
+    let mut result = String::with_capacity(words.len() * 2);
+    for (index, ch) in words.char_indices() {
+        if let Some(previous) = index.checked_sub(1).map(|i| bytes[i])
+            && ((previous.is_ascii_lowercase() && ch.is_ascii_uppercase())
+                || (previous.is_ascii_alphabetic() && ch.is_ascii_digit())
+                || (previous.is_ascii_digit() && ch.is_ascii_alphabetic())
+                || (acronyms
+                    && previous.is_ascii_uppercase()
+                    && ch.is_ascii_uppercase()
+                    && bytes.get(index + 1).is_some_and(u8::is_ascii_lowercase)))
         {
-            normalized.push(' ');
+            result.push(' ');
         }
-        normalized.push(if matches!(ch, '_' | '.') { ' ' } else { ch });
-        previous = Some(ch);
+        result.push(ch);
     }
-    SAFETY.is_match(&normalized)
+    result
 }
 
 #[derive(Debug)]
@@ -255,7 +298,9 @@ pub(crate) fn parse_body<'a>(
         ])
         .enumerate()
     {
-        let line = line.trim();
+        // Python's strip also removes the ASCII information separators.
+        let line =
+            line.trim_matches(|ch: char| ch.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&ch));
         if line.is_empty() || (index == 0 && line == DRAFT_HEADER) {
             continue;
         }
@@ -292,9 +337,9 @@ pub(crate) fn parse_body<'a>(
             expression,
         });
     }
-    let missing = tags
-        .0
-        .values()
+    let missing = project
+        .tags
+        .iter()
         .filter(|tag| tag.role == Role::Output && !available.contains(tag.name.as_str()))
         .map(|tag| tag.name.as_str())
         .collect::<Vec<_>>();
@@ -310,13 +355,17 @@ pub(crate) fn parse_body<'a>(
     Ok(rules)
 }
 
-pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> String {
+pub(crate) fn render(
+    project: &Project,
+    rules: &[Rule<'_>],
+    vendor: Vendor,
+) -> Result<String, fmt::Error> {
     let mut output = format!("{DRAFT_HEADER}\n");
     if vendor != Vendor::Rockwell {
         if vendor == Vendor::Siemens {
-            writeln!(output, "FUNCTION_BLOCK \"{}\"", project.name).unwrap();
+            writeln!(output, "FUNCTION_BLOCK \"{}\"", project.name)?;
         } else {
-            writeln!(output, "FUNCTION_BLOCK {}", project.name).unwrap();
+            writeln!(output, "FUNCTION_BLOCK {}", project.name)?;
         }
         for (role, section) in [
             (Role::Input, "VAR_INPUT"),
@@ -329,9 +378,9 @@ pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> S
                 .filter(|tag| tag.role == role)
                 .peekable();
             if declarations.peek().is_some() {
-                writeln!(output, "{section}").unwrap();
+                writeln!(output, "{section}")?;
                 for tag in declarations {
-                    writeln!(output, "    {} : {};", tag.name, tag.kind).unwrap();
+                    writeln!(output, "    {} : {};", tag.name, tag.kind)?;
                 }
                 output.push_str("END_VAR\n");
             }
@@ -352,11 +401,10 @@ pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> S
                 left.render(vendor),
                 right.render(vendor)
             ),
-        }
-        .unwrap();
+        }?;
     }
     if vendor != Vendor::Rockwell {
         output.push_str("END_FUNCTION_BLOCK\n");
     }
-    output
+    Ok(output)
 }

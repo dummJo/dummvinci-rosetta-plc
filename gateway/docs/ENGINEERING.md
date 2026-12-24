@@ -11,7 +11,7 @@ machine acceptance separately.
 ## 1. Install and run a demo
 
 Run these commands from the repository root. Gateway requires Python 3.11
-or later and uv. Rosetta 0.3 uses MCP SDK 1.x for its FastMCP server.
+or later and uv. Rosetta runs on MCP SDK 1.22 or later, 1.x and 2.x.
 Keep the two virtual environments separate.
 
 ### Linux

@@ -18,12 +18,23 @@ This parser targets the A-series dialect first (project JMR/DSI) but the
 grammar is shared with Q/FX list exports for the instruction subset we
 support. Unknown instructions are preserved as Op.UNKNOWN so nothing is
 silently dropped — they surface in flag_semantics.
+
+Network boundaries: an LD-type instruction starts a new network only when it
+follows an output/applied instruction with no MPS branch open. An LD that
+follows contacts opens a parallel block (closed later by ANB/ORB) and stays
+in the same network — splitting there would silently drop the block.
 """
 from __future__ import annotations
 
 import re
 from ..ir import (Program, Rung, Instruction, Device, Op,
-                 CONTACT_OPS, COIL_OPS, CMP_OPS, APPLIED_OPS)
+                 CONTACT_OPS, CMP_OPS, device_key)
+
+# Instructions that only build the logic result; anything else is an action
+# (coil, applied instruction, MC/MCR, unknown) that may end a network.
+_LOGIC_OPS = CONTACT_OPS | CMP_OPS | {Op.ANB, Op.ORB, Op.MPS, Op.MRD,
+                                      Op.MPP, Op.NOP}
+_LD_OPS = {Op.LD, Op.LDI, Op.LDP, Op.LDF}
 
 _CMP_MAP = {
     "LD=": Op.CMP_EQ, "LD<>": Op.CMP_NE, "LD>": Op.CMP_GT,
@@ -33,18 +44,23 @@ _CMP_MAP = {
     "OR=": Op.CMP_EQ, "OR<>": Op.CMP_NE, "OR>": Op.CMP_GT,
     "OR<": Op.CMP_LT, "OR>=": Op.CMP_GE, "OR<=": Op.CMP_LE,
     # 32-bit variants
-    "LDD=": Op.CMP_EQ, "LDD>": Op.CMP_GT, "LDD<": Op.CMP_LT,
-    "ANDD=": Op.CMP_EQ, "ANDD>": Op.CMP_GT, "ANDD<": Op.CMP_LT,
+    **{f"{gate}D{sym}": op for gate in ("LD", "AND", "OR")
+       for sym, op in (("=", Op.CMP_EQ), ("<>", Op.CMP_NE), (">", Op.CMP_GT),
+                       ("<", Op.CMP_LT), (">=", Op.CMP_GE),
+                       ("<=", Op.CMP_LE))},
 }
 
 _OP_ALIASES = {
     "D+P": Op.DADD, "D-P": Op.DSUB, "MOVP": Op.MOV, "DMOVP": Op.DMOV,
     "BMOVP": Op.BMOV, "FMOVP": Op.FMOV, "TOP": Op.TO, "FROMP": Op.FROM,
     "*P": Op.MUL, "/P": Op.DIV, "+P": Op.ADD, "-P": Op.SUB,
+    "D*P": Op.DMUL, "D/P": Op.DDIV,
 }
 
 _LINE_RX = re.compile(r"^\s*(\d+)\s+(\S+)(?:\s+(.*))?$")
-_SYMBOL_RX = re.compile(r"^\s*([A-Z]{1,2}[0-9A-F]+V?)\s+(\S.*)$")
+_SYMBOL_RX = re.compile(
+    r"^\s*((?=[XY]|\S*\d)[A-Z]{1,2}[0-9A-F]+V?)\s+(\S.*)$", re.I)
+_HEADER_RX = re.compile(r"^\[(SYMBOLS|PROGRAM)\]\s*(.*)$", re.I)
 
 
 def _to_op(mnemonic: str) -> Op:
@@ -53,10 +69,26 @@ def _to_op(mnemonic: str) -> Op:
         return _CMP_MAP[mnemonic]
     if mnemonic in _OP_ALIASES:
         return _OP_ALIASES[mnemonic]
+    if mnemonic.startswith("CMP_"):   # internal Op names, not MELSEC
+        return Op.UNKNOWN
     try:
         return Op(mnemonic)
     except ValueError:
         return Op.UNKNOWN
+
+
+def _join(first: str, second: str) -> str:
+    return "; ".join(c for c in (first, second) if c)
+
+
+def _add_symbol(prog: Program, device: str, text: str, lineno: int) -> None:
+    """First description wins; a different second one is kept as a conflict
+    (never overwritten, so H11 screens both)."""
+    kept = prog.symbols.setdefault(device, text)
+    if kept != text:
+        prog.meta.setdefault("symbol_conflicts", []).append(
+            {"device": device, "kept": kept, "external": text,
+             "source": f"[SYMBOLS] line {lineno}"})
 
 
 def parse_melsec_il(text: str, name: str = "MAIN",
@@ -66,25 +98,34 @@ def parse_melsec_il(text: str, name: str = "MAIN",
     in_symbols = False
     pending_comment = ""
     unknown_count = 0
+    unparsed: list[dict] = []
+    prev_op: Op | None = None   # last non-NOP instruction in current rung
+    mps_depth = 0
 
     for lineno, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.upper().startswith("[SYMBOLS]"):
-            in_symbols = True
-            continue
-        if stripped.upper().startswith("[PROGRAM]"):
-            in_symbols = False
+        header = _HEADER_RX.match(stripped)
+        if header:
+            in_symbols = header.group(1).upper() == "SYMBOLS"
+            if header.group(2):     # not code, but H11 has to read it
+                prog.meta.setdefault("other_text", []).append(
+                    header.group(2))
             continue
         # comments
         if stripped.startswith(";") or stripped.startswith("//"):
-            pending_comment = stripped.lstrip(";/ ").strip()
+            note = stripped.lstrip(";/ ").strip()
+            pending_comment = _join(pending_comment, note)
             continue
         if in_symbols:
             sm = _SYMBOL_RX.match(stripped)
             if sm:
-                prog.symbols[sm.group(1).upper()] = sm.group(2).strip()
+                _add_symbol(prog, device_key(sm.group(1)),
+                            sm.group(2).strip(),
+                            lineno)
+            else:
+                unparsed.append({"line": lineno, "text": stripped})
             continue
 
         # strip trailing inline comment
@@ -95,36 +136,55 @@ def parse_melsec_il(text: str, name: str = "MAIN",
                     stripped, inline = head.strip(), tail.strip()
                 else:
                     inline = ""
-                if inline:
-                    pending_comment = inline
+                pending_comment = _join(pending_comment, inline)
                 break
 
         m = _LINE_RX.match(stripped)
         if not m:
-            prog.meta.setdefault("unparsed_lines", []).append(
-                {"line": lineno, "text": stripped})
+            unparsed.append({"line": lineno, "text": stripped})
             continue
         step = int(m.group(1))
         op = _to_op(m.group(2))
         if op is Op.UNKNOWN:
             unknown_count += 1
         operand_str = (m.group(3) or "").strip()
-        operands = [Device.parse(t) for t in operand_str.split()] if operand_str else []
+        operands = [Device.parse(t, dialect) for t in operand_str.split()]
         instr = Instruction(step=step, op=op, operands=operands, raw=stripped)
         if op is Op.UNKNOWN:
             instr.raw = f"{stripped}  <<UNKNOWN MNEMONIC '{m.group(2)}'>>"
 
-        rung_start = op in (Op.LD, Op.LDI, Op.LDP, Op.LDF) or (
-            op in CMP_OPS and m.group(2).upper().startswith(("LD",)))
-        # MC/MCR/END/CJ pointer labels start their own network too
+        is_load = op in _LD_OPS or (
+            op in CMP_OPS and m.group(2).upper().startswith("LD"))
         if op in (Op.MCR, Op.END):
-            rung_start = True
+            rung_start = True       # MCR/END stand as their own network
+        elif is_load:
+            # block-start LD (after contacts) or LD inside an open MPS
+            # branch belongs to the current network
+            rung_start = (prev_op is not None
+                          and prev_op not in _LOGIC_OPS and mps_depth == 0)
+        else:
+            rung_start = False
         if rung_start or current is None:
             current = Rung(start_step=step, comment=pending_comment)
             pending_comment = ""
+            prev_op, mps_depth = None, 0
             prog.rungs.append(current)
+        elif pending_comment:
+            # comment inside a network: keep it with that network
+            current.comment = _join(current.comment, pending_comment)
+            pending_comment = ""
         current.instructions.append(instr)
+        if op is Op.MPS:
+            mps_depth += 1
+        elif op is Op.MPP:
+            mps_depth = max(0, mps_depth - 1)
+        if op is not Op.NOP:
+            prev_op = op
 
+    if pending_comment and current is not None:   # after the last line
+        current.comment = _join(current.comment, pending_comment)
+    if unparsed:
+        prog.meta["unparsed_lines"] = unparsed
     prog.meta["instruction_count"] = sum(
         len(r.instructions) for r in prog.rungs)
     prog.meta["rung_count"] = len(prog.rungs)

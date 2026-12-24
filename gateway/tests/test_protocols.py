@@ -2,6 +2,8 @@ import asyncio
 import ctypes
 import socket
 import struct
+import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -52,6 +54,84 @@ def test_siemens_s7_against_local_server():
     finally:
         server.stop()
         server.destroy()
+
+
+def delayed_link(target_port, reply, delay):
+    """Forward one TCP session and hold back the numbered reply."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        client, _ = listener.accept()
+        listener.close()
+        plc = socket.create_connection(("127.0.0.1", target_port))
+
+        def pump(source, sink, held=None):
+            count = 0
+            try:
+                while data := source.recv(4096):
+                    count += 1
+                    if count == held:
+                        time.sleep(delay)
+                    sink.sendall(data)
+            except OSError:
+                pass
+            finally:
+                source.close()
+                sink.close()
+
+        threading.Thread(target=pump, args=(client, plc), daemon=True).start()
+        pump(plc, client, reply)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+def test_s7_late_reply_is_not_assigned_to_the_next_tag():
+    port = local_port()
+    area = (ctypes.c_ubyte * 4)(10, 11, 12, 13)
+    server = S7Server()
+    server.register_area(SrvArea.DB, 1, area)
+    try:
+        server.start_to("127.0.0.1", port)
+        # Replies 1 and 2 complete the ISO connection and PDU negotiation.
+        rows = read({
+            "brand": "siemens", "protocol": "s7", "host": "127.0.0.1", "timeout": 0.3,
+            "port": delayed_link(port, reply=4, delay=0.5),
+            "tags": {f"b{i}": {"db": 1, "offset": i, "type": "uint8"} for i in range(4)},
+        }, "b0", "b1", "b2", "b3")
+        assert [row.value for row in rows] == [10, None, None, None]
+        assert {row.error for row in rows[1:]} == {"s7_read_failed"}
+    finally:
+        server.stop()
+        server.destroy()
+
+
+def test_modbus_timeout_ends_the_request():
+    listener = socket.create_server(("127.0.0.1", 0))
+    try:
+        start = time.monotonic()
+        rows = read({
+            "brand": "abb", "protocol": "modbus-tcp", "host": "127.0.0.1",
+            "port": listener.getsockname()[1], "timeout": 0.3,
+            "tags": {f"r{i}": {"address": i} for i in range(16)},
+        }, *(f"r{i}" for i in range(16)))
+        assert time.monotonic() - start < 2
+        assert {row.error for row in rows} == {"modbus_read_failed"}
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize(("unit_id", "valid"), [(0, False), (247, True), (248, False), (255, True)])
+def test_modbus_unit_id_accepts_direct_tcp_servers(unit_id, valid):
+    config = {"controllers": {"plc": {
+        "brand": "abb", "protocol": "modbus-tcp", "host": "127.0.0.1",
+        "unit_id": unit_id, "tags": {"speed": {"address": 0}},
+    }}}
+    if valid:
+        GatewayConfig.model_validate(config)
+    else:
+        with pytest.raises(ValueError):
+            GatewayConfig.model_validate(config)
 
 
 def test_abb_modbus_against_local_server():
@@ -143,14 +223,22 @@ def test_opcua_against_local_server(tmp_path, secure):
             }
         ns = await server.register_namespace("urn:dummvinci:gateway:test")
         node = await server.nodes.objects.add_variable(ns, "Batch", 42)
+        held = await server.nodes.objects.add_variable(ns, "Held", 7)
         async with server:
+            await server.write_attribute_value(held.nodeid, ua.DataValue(
+                ua.Variant(7), StatusCode_=ua.StatusCode(ua.StatusCodes.UncertainLastUsableValue),
+            ))
             rows = await asyncio.to_thread(read, {
                 "brand": "abb", "protocol": "opc-ua", "endpoint": endpoint,
-                "tags": {"batch": node.nodeid.to_string(), "missing": f"ns={ns};s=absent"},
+                "tags": {"batch": node.nodeid.to_string(), "missing": f"ns={ns};s=absent",
+                         "held": held.nodeid.to_string()},
                 **options,
-            }, "batch", "missing")
+            }, "batch", "missing", "held")
         assert rows[0].value == 42
         assert rows[0].source_timestamp
+        assert rows[0].source_timestamp.utcoffset().total_seconds() == 0
         assert rows[1].error == "opc_ua_bad_value"
+        assert rows[2].error == "opc_ua_uncertain_value"
+        assert rows[2].value is None
 
     asyncio.run(verify())

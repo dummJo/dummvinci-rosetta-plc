@@ -1,0 +1,17 @@
+DummVinci Rosetta PLC
+Copyright (c) 2026 Adam Muhammad (dummJo / DummVinci). All rights reserved.
+
+Author and copyright holder: https://github.com/dummJo
+Source repository:           https://github.com/dummJo/dummvinci-rosetta-plc
+
+This software is proprietary. LICENSE holds the terms: internal use at PTTS is
+permitted, everything else needs written permission. LICENSE grants no rights
+to the DummVinci name or artwork as a brand.
+
+Commits before the change of license were published under the MIT License and
+stay under it.
+
+Third-party material keeps its own terms, for example the PLCopen TC6 schema
+described in src/plc_mcp/schemas/, Python packages and Cargo crates. The
+gateway installs asyncua, which is under the LGPL v3 or later. Include the
+required notices if you pass on a bundle that contains such packages.

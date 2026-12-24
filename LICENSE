@@ -1,21 +1,117 @@
-MIT License
+DummVinci Proprietary License (Internal Use at PTTS)
 
-Copyright (c) 2026 Adam Muhammad
+Copyright (c) 2026 Adam Muhammad (dummJo). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license covers the software, source code, documentation, drawings, build
+files and any compiled binaries in this repository (together, the "Software").
+"dummJo" means the copyright holder named above. The English text of this file
+is the authoritative version.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. No rights without written permission
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+   The Software is not open source. Except as stated in sections 2, 3 and 6 to
+   9, no one may use, copy, modify, merge, publish, distribute, sublicense,
+   sell, host, run, or create derivative works of the Software, in whole or in
+   part, without prior written permission from dummJo.
+
+2. Internal use at PTTS
+
+   PT Prima Tekindo Tirta Sejahtera ("PTTS"), its employees, and people who
+   work for PTTS under contract may install, run, copy and modify the Software
+   for the work of PTTS, including its customer projects, free of charge.
+
+   This permission
+   (a) does not transfer ownership of the Software or of changes to it, and
+       does not allow anyone to claim authorship of it;
+   (b) does not allow giving the Software, or a changed copy of it, to a
+       customer, supplier or anyone else outside PTTS, or selling, renting or
+       sublicensing it;
+   (c) ends for a person when that person stops working for PTTS;
+   (d) lasts until dummJo ends it in writing.
+
+   Every copy must keep this file and the NOTICE file.
+
+3. Files the Software generates
+
+   Drafts, reports, lists, scripts and other files that the Software generates
+   from your own input are not the Software. Where they contain text that comes
+   from the Software, anyone allowed to use the Software may use and change
+   that text and hand it to customers as part of the generated files. Sections
+   11 and 12 apply to them as well: they are drafts that an engineer has to
+   review, compile and test.
+
+4. Other permissions
+
+   Any other permission is valid only if it is given in writing and signed or
+   sent by dummJo, and it names (a) the recipient, (b) the scope of what is
+   permitted, and (c) the period for which it applies.
+
+   No permission is implied by any other means, including: downloading, cloning
+   or forking the Software; this repository being public; installation steps in
+   a README or other documentation; a pull request being merged; or dummJo not
+   responding or not objecting.
+
+   To ask for permission, use the contact details on the GitHub profile
+   https://github.com/dummJo. Do not put confidential information, personal
+   data or credentials in public issues or pull requests.
+
+5. No reverse engineering
+
+   To the extent permitted by applicable law, you may not reverse engineer,
+   decompile or disassemble any binary form of the Software, or help others do
+   so. This section does not restrict what the license of a third-party
+   component allows you to do.
+
+6. Mandatory legal rights
+
+   Nothing in this license limits any right that applicable law gives you and
+   that cannot be waived or restricted by contract.
+
+7. GitHub platform rights
+
+   If this repository is public on GitHub, GitHub's Terms of Service let GitHub
+   users view and fork it within GitHub. This license does not take those
+   rights away, and it does not extend them. A fork made under those Terms does
+   not give permission to use, run, modify or distribute the Software outside
+   GitHub.
+
+8. Third-party components
+
+   Third-party components used by or shipped with the Software, for example the
+   PLCopen TC6 schema, Python packages and Cargo crates, are licensed under
+   their own terms. This license does not replace or change those terms, and
+   claims no rights in those components.
+
+9. Prior versions
+
+   This license applies to the versions (commits and releases) of the Software
+   that contain this file and to later versions. Versions that were published
+   earlier under the MIT license, and copies of them that people have already
+   received, remain available under the MIT license for those versions.
+
+10. Termination
+
+   Any permission given under this license ends automatically, without notice,
+   if you breach this license or the terms of that permission. After
+   termination you must stop using the Software and delete the copies you hold,
+   except where section 6 or 9 says otherwise. Files generated before that,
+   under section 3, may still be used.
+
+11. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT, TO THE EXTENT
+   PERMITTED BY APPLICABLE LAW.
+
+12. Limitation of liability
+
+   TO THE EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL DUMMJO OR ANY
+   CONTRIBUTOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN
+   AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OF OR OTHER DEALINGS IN THE SOFTWARE.
+
+13. Rights reserved
+
+   All rights not expressly granted in this license or in a written permission
+   under section 4 are reserved by dummJo.

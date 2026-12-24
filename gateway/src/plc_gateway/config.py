@@ -69,8 +69,15 @@ class Modbus(Target):
     protocol: Literal["modbus-tcp"]
     host: Name
     port: Port = 502
-    unit_id: int = Field(default=1, ge=1, le=247)
+    unit_id: int = Field(default=1, ge=1, le=255)
     tags: dict[Alias, ModbusTag] = Field(min_length=1)
+
+    @field_validator("unit_id")
+    @classmethod
+    def validate_unit_id(cls, unit_id: int) -> int:
+        if 247 < unit_id < 255:
+            raise ValueError("use 1 to 247, or 255 for a server addressed directly over TCP")
+        return unit_id
 
 
 class OpcUaSecurity(Settings):

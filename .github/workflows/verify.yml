@@ -1,0 +1,52 @@
+name: verify
+on:
+  push:
+  pull_request:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12"]
+        mcp: ["mcp>=2,<3"]
+        include:
+          # oldest supported 1.x: keeps the FastMCP fallback import honest
+          - python: "3.10"
+            mcp: "mcp==1.22.0"
+    env:
+      ROSETTA_REQUIRE_OPTIONAL: "1"   # XSD + ST-grammar evidence must run
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]" "${{ matrix.mcp }}"
+      - run: python -c "import importlib.metadata as m; print('mcp', m.version('mcp'))"
+      - run: bash scripts/verify.sh
+      - run: python -m pytest -q
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      # pinned: a new clippy adds lints, and warnings are errors here
+      - run: rustup toolchain install 1.100.1 --profile minimal -c rustfmt,clippy
+      - run: cargo +1.100.1 fmt --all -- --check
+      - run: cargo +1.100.1 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.100.1 test --locked
+      - run: cargo +1.100.1 build --release --locked
+      # both engineering compilers must write the same bytes
+      - run: python scripts/check-rust-parity.py target/release/rosetta-engineering
+  gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install uv
+      - run: uv run --project gateway --locked pytest -q gateway/tests

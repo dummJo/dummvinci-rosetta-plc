@@ -3,7 +3,8 @@ name = "rosetta-engineering-rs"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+license-file = "LICENSE"
+publish = false
 repository = "https://github.com/dummJo/dummvinci-rosetta-plc"
 description = "Offline PLC engineering compiler and MCP server for Rosetta"
 include = [
@@ -11,6 +12,7 @@ include = [
     "/src/plc_mcp/analysis/safety_patterns.json",
     "/README.md",
     "/LICENSE",
+    "/NOTICE",
     "/docs/RUST-ENGINEERING.md",
     "/samples/engineering/pump_status.json",
 ]
@@ -27,6 +29,26 @@ path = "rust/src/main.rs"
 name = "engineering"
 path = "rust/tests/engineering.rs"
 
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+# CI turns every warning into an error.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Panics unwind on purpose: a fault in one MCP call must not end the server.
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
+
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 regex = "1.11"
@@ -35,3 +57,4 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "macros"] }
+unicode-normalization = "0.1"

@@ -1,0 +1,348 @@
+"""Multi-POU project emitter for CODESYS-family (and strict IEC) targets.
+
+Architecture of the emitted project, per legacy program <PID>:
+
+    GVL_IO      physical I/O (X -> xDI_*, Y -> xDO_*); TwinCAT: AT %I* / %Q*
+    GVL_MEM     M relays, D registers, timer/counter instances, first-scan
+    GVL_RETAIN  L relays and R file registers (VAR_GLOBAL RETAIN/PERSISTENT)
+    PRG_<PID>_Snn  one PROGRAM per segment of at most N networks; edge and
+                   pulse trigger instances stay local (per-instruction state)
+    PRG_<PID>      calls the segments in source order, then clears the
+                   first-scan flag. This is the POU to put in the task.
+
+Segment boundaries fall only between networks and never inside an open MC
+zone, so the H4 restructuring an engineer does later stays in one POU.
+Several legacy programs can be consolidated into one project: GVLs get the
+program prefix (GVL_<PID>_IO ...) and CODESYS-family access is qualified
+(GVL.var) with qualified_only, so device names can never collide. Strict IEC
+targets get unqualified access plus VAR_EXTERNAL lists instead.
+
+Output is deterministic: same inputs and options -> byte-identical files.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field, replace
+from typing import Optional
+
+from ..analysis.semantics import reject_safety_text, require_emittable
+from ..branding import GENERATOR
+from ..ir import Op, Program, Rung
+from ..targets import DEFAULT_TARGET, Target, get_target
+from .plcopen import GvlSpec, PouSpec, build_project_xml
+from .scl import translate_scl
+from .st import (Translator, VarDecl, draft_header, flags_by_step,
+                 network_header, sanitize_ident, sorted_decls,
+                 var_block)
+
+_ROLE_OF_KIND = {"input": "io", "output": "io", "mem": "mem", "fb": "mem",
+                 "retain": "retain"}
+
+
+# https://learn.microsoft.com/windows/win32/fileio/naming-a-file
+_WINDOWS_DEVICE = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)", re.I)
+
+
+@dataclass
+class ProjectOptions:
+    target: str = DEFAULT_TARGET
+    naming: str = "legacy"              # legacy | symbolic
+    max_networks_per_pou: int = 0       # 0 = one POU per program
+    timer_base_ms: int = 100
+    project_name: str = "ptts_migration"
+    timestamp: Optional[str] = None     # None = fixed, reproducible stamp
+    task_interval_ms: int = 10
+
+
+@dataclass
+class Pou:
+    name: str
+    kind: str                           # "segment" | "main"
+    program: str
+    header: str
+    statements: str
+    locals: list[VarDecl] = field(default_factory=list)
+    externals: list[VarDecl] = field(default_factory=list)
+    steps: list[int] = field(default_factory=list)
+    calls: list[str] = field(default_factory=list)
+
+    @property
+    def body(self) -> str:
+        return self.header + self.statements
+
+
+@dataclass
+class Gvl:
+    name: str
+    program: str
+    role: str                           # io | mem | retain
+    vars: list[VarDecl]
+    retain_kw: str = ""                 # "" | RETAIN | PERSISTENT
+    qualified_only: bool = True
+    io_alloc: str = "none"
+
+    def address_of(self, v: VarDecl) -> Optional[str]:
+        if self.role != "io" or self.io_alloc != "twincat_star":
+            return None
+        return "%I*" if v.kind == "input" else "%Q*"
+
+
+@dataclass
+class ProjectModel:
+    options: ProjectOptions
+    target: Target
+    pous: list[Pou]
+    gvls: list[Gvl]
+    programs: list[str]
+    summaries: dict
+    fb_types: list[str]
+
+    @property
+    def safety_boundary(self) -> bool:
+        return any(s["safety_boundary"] for s in self.summaries.values())
+
+    @property
+    def main_pous(self) -> list[str]:
+        return [p.name for p in self.pous if p.kind == "main"]
+
+    def codesys4_files(self) -> dict[str, str]:
+        """CODESYS 4 names: <program>.prg.st and <list>.gvl ("Workspaces and
+        File Types" in the CODESYS 4 help)."""
+        gvls = {f"{g.name}.st": f"{g.name}.gvl" for g in self.gvls}
+        return {gvls.get(name, f"{name[:-3]}.prg.st"): text
+                for name, text in self.st_files().items()}
+
+    @property
+    def libraries(self) -> dict:
+        return {
+            "target": self.target.id,
+            "ide": self.target.ide,
+            "fb_types_used": self.fb_types,
+            "libraries": [lib.__dict__ for lib in self.target.libraries],
+            "note": ("Add the required libraries in the IDE's Library "
+                     "Manager before building. Library versions are not "
+                     "pinned here — use the version shipped with your IDE "
+                     "release and record it in the project."),
+        }
+
+    def st_files(self) -> dict[str, str]:
+        files: dict[str, str] = {}
+        for g in self.gvls:
+            head = (f"(* {g.name} - {g.role} globals of legacy program "
+                    f"{g.program}; generated by {GENERATOR} "
+                    f"for {self.target.id} *)\n")
+            if self.target.gvl_style == "tc6_resource":
+                head += ("(* strict IEC: these belong to configuration "
+                         "Config / resource Resource in the PLCopen file *)\n")
+            pragma = "{attribute 'qualified_only'}\n" if g.qualified_only \
+                else ""
+            kw = "VAR_GLOBAL" + (f" {g.retain_kw}" if g.retain_kw else "")
+            files[f"{g.name}.st"] = head + pragma + var_block(
+                kw, g.vars, g.address_of, self.target.fb_namespace)
+        for p in self.pous:
+            files[f"{p.name}.st"] = (
+                p.header + f"PROGRAM {p.name}\n"
+                + var_block("VAR", p.locals,
+                            fb_namespace=self.target.fb_namespace)
+                + var_block("VAR_EXTERNAL", p.externals)
+                + "\n" + p.statements + "\nEND_PROGRAM\n")
+        return files
+
+    def plcopen_xml(self) -> str:
+        get_target(self.target.id, for_emit="plcopen")
+        pous = [PouSpec(p.name, p.body, [("localVars", p.locals, {}),
+                                         ("externalVars", p.externals, {})])
+                for p in self.pous]
+        gvls = [GvlSpec(g.name, g.vars, retain=g.retain_kw == "RETAIN",
+                        persistent=g.retain_kw == "PERSISTENT",
+                        qualified_only=g.qualified_only,
+                        address_of=g.address_of) for g in self.gvls]
+        return build_project_xml(
+            self.options.project_name, pous, gvls, self.target,
+            timestamp=self.options.timestamp, task_pous=self.main_pous,
+            task_interval=f"T#{self.options.task_interval_ms}ms",
+            description=f"target={self.target.id}")
+
+
+def segment_rungs(rungs: list[Rung], max_networks: int) -> list[list[Rung]]:
+    """Chunks of at most max_networks networks; a chunk is extended until
+    any MC zone opened inside it is closed again."""
+    if max_networks <= 0 or len(rungs) <= max_networks:
+        return [list(rungs)]
+    chunks, cur, depth = [], [], 0
+    for r in rungs:
+        cur.append(r)
+        for i in r.instructions:
+            if i.op is Op.MC:
+                depth += 1
+            elif i.op is Op.MCR:
+                depth = max(0, depth - 1)
+        if len(cur) >= max_networks and depth == 0:
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def program_ids(progs: list[Program]) -> list[str]:
+    ids = []
+    for i, p in enumerate(progs):
+        pid = sanitize_ident(p.name, max_len=24) or f"P{i + 1}"
+        if pid[0].isdigit():
+            pid = f"P{pid}"
+        ids.append(pid)
+    low = [x.casefold() for x in ids]     # IEC names and Windows folders
+    dupes = sorted({x for x in ids if low.count(x.casefold()) > 1})
+    if dupes:
+        raise ValueError(f"program ids collide after sanitising: {dupes} — "
+                         f"give each program a distinct id (upper and lower "
+                         f"case count as the same)")
+    reserved = sorted(x for x in ids if _WINDOWS_DEVICE.fullmatch(x))
+    if reserved:
+        raise ValueError(f"program ids {reserved} are device names in "
+                         "Windows and cannot be folders there")
+    return ids
+
+
+def _summary(prog: Program, s: dict, pous: list[str], main: str) -> dict:
+    return {
+        "source_name": prog.name,
+        "BLOCKER": s["BLOCKER"], "MAJOR": s["MAJOR"], "MINOR": s["MINOR"],
+        "safety_boundary": s["safety_boundary"],
+        "safety_categories": s["safety_categories"],
+        "verdict": s["verdict"],
+        "networks": len(prog.rungs), "pous": pous, "main_pou": main,
+    }
+
+
+def emit_scl_project(items: list[tuple[Program, dict]],
+                     options: ProjectOptions) -> ProjectModel:
+    """TIA Portal: one SCL function block per legacy program, no GVLs."""
+    tgt = get_target(options.target, for_emit="scl")
+    if options.max_networks_per_pou:
+        raise ValueError(f"max_networks_per_pou is not available for "
+                         f"{tgt.id}: each program becomes one FB")
+    pids = program_ids([p for p, _ in items])
+    pous, summaries = [], {}
+    for (prog, _), pid in zip(items, pids):
+        flags = require_emittable(prog, pid, options.project_name)
+        name = f"FB_{pid}"
+        text, io_vars = translate_scl(prog, name, options.naming,
+                                      options.timer_base_ms, tgt)
+        pous.append(Pou(
+            name=name, kind="main", program=pid, header="",
+            statements=text, locals=io_vars,
+            steps=[r.start_step for r in prog.rungs]))
+        summaries[pid] = _summary(prog, flags["summary"], [name], name)
+    return ProjectModel(options, tgt, pous, [], pids, summaries, [])
+
+
+def emit_project(items: list[tuple[Program, dict]],
+                 options: Optional[ProjectOptions] = None) -> ProjectModel:
+    opt = options or ProjectOptions()
+    tgt = get_target(opt.target, for_emit=("plcopen", "codesys4"))
+    if not items:
+        raise ValueError("no programs to emit")
+    progs = [p for p, _ in items]
+    pids = program_ids(progs)
+    multi = len(items) > 1
+    if multi and not tgt.qualified_access:
+        raise ValueError(
+            f"{tgt.id} has one name space for all globals, so M0 of two "
+            "programs would be one variable: build one project per program")
+    pous: list[Pou] = []
+    gvls: list[Gvl] = []
+    summaries: dict = {}
+    fb_types: set[str] = set()
+
+    for (prog, _), pid in zip(items, pids):
+        flags = require_emittable(prog, pid, opt.project_name)
+        stem = f"GVL_{pid}_" if multi else "GVL_"
+        gname = {"io": f"{stem}IO", "mem": f"{stem}MEM",
+                 "retain": f"{stem}RETAIN"}
+
+        def qualify(kind: str, _g=gname) -> Optional[str]:
+            return _g[_ROLE_OF_KIND[kind]]
+
+        tr = Translator(prog, tgt, naming=opt.naming,
+                        timer_base_ms=opt.timer_base_ms,
+                        qualify=qualify if tgt.qualified_access else None)
+        by_step = flags_by_step(flags)
+        chunks = segment_rungs(prog.rungs, opt.max_networks_per_pou)
+        width = max(2, len(str(len(chunks))))
+        single = len(chunks) == 1
+        if not single and not tgt.qualified_access:
+            raise ValueError(
+                f"max_networks_per_pou is not available for {tgt.id}: in "
+                "IEC 61131-3 a PROGRAM cannot call another PROGRAM")
+
+        def externals() -> list[VarDecl]:
+            if tgt.qualified_access:
+                return []
+            # IEC: VAR_EXTERNAL carries no initial value (the GVL owns it)
+            return [replace(v, init=None) for v in sorted_decls(
+                tr.decls[n] for n in tr.used if n in tr.decls)]
+
+        def end_of_scan() -> str:
+            return (f"{tr.first_scan_ref()} := FALSE;  (* end of scan: "
+                    f"first-scan flag is TRUE only during the first cycle *)")
+
+        seg_pous: list[Pou] = []
+        for k, rungs in enumerate(chunks):
+            tr.begin_pou()
+            name = f"PRG_{pid}" if single else f"PRG_{pid}_S{k + 1:0{width}d}"
+            lines: list[str] = []
+            for r in rungs:
+                lines.extend(network_header(r, by_step))
+                lines.extend(tr.translate_rung(r))
+                lines.append("")
+            if single:
+                lines.append(end_of_scan())
+            seg_pous.append(Pou(
+                name=name, kind="main" if single else "segment", program=pid,
+                header=draft_header(name, prog, tgt, opt.timer_base_ms,
+                                    flags),
+                statements="\n".join(lines), locals=sorted_decls(
+                    tr.locals.values()), externals=externals(),
+                steps=[r.start_step for r in rungs]))
+        pous.extend(seg_pous)
+        if not single:
+            tr.begin_pou()
+            calls = [p.name for p in seg_pous]
+            stmts = ("(* segments in legacy scan order *)\n"
+                     + "\n".join(f"{c}();" for c in calls) + "\n"
+                     + end_of_scan())
+            pous.append(Pou(
+                name=f"PRG_{pid}", kind="main", program=pid,
+                header=draft_header(f"PRG_{pid}", prog, tgt,
+                                    opt.timer_base_ms, flags),
+                statements=stmts, externals=externals(), calls=calls))
+
+        by_role: dict[str, list[VarDecl]] = {"io": [], "mem": [], "retain": []}
+        for v in tr.decls.values():
+            by_role[_ROLE_OF_KIND[v.kind]].append(v)
+        for role in ("io", "mem", "retain"):
+            if not by_role[role]:
+                continue
+            gvls.append(Gvl(
+                name=gname[role], program=pid, role=role,
+                vars=sorted_decls(by_role[role]),
+                retain_kw=tgt.retain_keyword if role == "retain" else "",
+                qualified_only=tgt.qualified_access, io_alloc=tgt.io_alloc))
+        fb_types |= tr.fb_types
+        s = flags["summary"]
+        summaries[pid] = _summary(
+            prog, s, [p.name for p in pous if p.program == pid],
+            f"PRG_{pid}")
+
+    names = [n.casefold() for n in [*(p.name for p in pous),
+                                    *(g.name for g in gvls)]]
+    clash = sorted({n for n in names if names.count(n) > 1})
+    if clash:
+        raise ValueError(f"object name collision in project: {clash}")
+    model = ProjectModel(opt, tgt, pous, gvls, pids, summaries,
+                         sorted(fb_types))
+    for name, text in model.st_files().items():
+        reject_safety_text(text, name)
+    return model

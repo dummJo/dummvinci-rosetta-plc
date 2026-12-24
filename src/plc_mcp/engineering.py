@@ -10,16 +10,19 @@ import re
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .analysis.semantics import _safety_category
 from .branding import DRAFT_HEADER, GENERATOR
 
 Vendor = Literal["abb", "siemens", "rockwell"]
-Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,31}$")]
+# IEC 61131-3, CODESYS, and Logix refuse consecutive underscores. IEC and Logix also refuse a trailing one.
+Identifier = Annotated[str, StringConstraints(pattern=r"^[A-Za-z](?:_?[A-Za-z0-9])*$", max_length=32)]
 Alias = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 DataType = Literal["BOOL", "DINT"]
+# IEC 61131-3 and SCL keywords, the ABB Automation Builder and CODESYS keyword list,
+# and IEC standard function block names. rust/src/routine.rs holds the same list.
 RESERVED = frozenset("""
     AND OR XOR NOT MOD TRUE FALSE IF THEN ELSE ELSIF END_IF CASE OF END_CASE
     FOR TO BY DO END_FOR WHILE END_WHILE REPEAT UNTIL END_REPEAT RETURN EXIT
@@ -28,6 +31,16 @@ RESERVED = frozenset("""
     VAR_EXTERNAL END_VAR RETAIN NON_RETAIN CONSTANT ARRAY STRUCT END_STRUCT TYPE
     END_TYPE BOOL BYTE WORD DWORD LWORD INT DINT LINT UINT UDINT ULINT SINT USINT
     REAL LREAL TIME LTIME DATE STRING WSTRING TON TOF CTU CTD CTUD
+    ABS ACOS ACTION ADD ADR ADRINST ANDN AND_THEN ANY ASIN AT ATAN BITADR BLOCK_DB
+    BLOCK_FB BLOCK_FC BLOCK_SDB BLOCK_SFB BLOCK_SFC CAL CALC CALCN CHAR CONST
+    CONTINUE COS COUNTER DATA_BLOCK DATE_AND_TIME DIV DT ELSEIF END_ACTION
+    END_CONST END_DATA_BLOCK END_LABEL END_ORGANIZATION_BLOCK END_REGION EQ EXP
+    EXPT F_TRIG GE GOTO GT INDEXOF INI JMP JMPC JMPCN LABEL LD LDN LE LN LOG LT
+    MAX METHOD MIN MOVE MUL MUX NE NIL OK ORGANIZATION_BLOCK ORN OR_ELSE PARAMS
+    PERSISTENT POINTER R READ_ONLY READ_WRITE REFERENCE REGION RET RETC RETCN ROL
+    ROR RS R_TRIG S S5TIME SEL SHL SHR SIN SIZEOF SQRT SR ST STN SUB SUPER TAN
+    THIS TIMER TIME_OF_DAY TOD TP TRUNC VAR_ACCESS VAR_CONFIG VAR_CONSTANT
+    VAR_STAT VOID XORN
 """.split())
 
 ATOM = r"(?:DINT\#-?\d+|-?\d+|\#?[A-Za-z][A-Za-z0-9_]*)"
@@ -66,7 +79,7 @@ class Display(Contract):
 
 
 class Project(Contract):
-    schema_version: Literal[1]
+    schema_version: int = Field(ge=1, le=1)
     scope: Literal["standard_process"]
     name: Identifier
     source: Vendor
@@ -84,11 +97,10 @@ def collect_tags(project: Project) -> dict[str, Tag]:
     names = [project.name, *(tag.name for tag in project.tags)]
     labels = [] if project.display is None else [
         project.display.title, project.display.controller,
-        *(text for widget in project.display.widgets for text in (widget.title, widget.alias)),
+        *(text for widget in project.display.widgets
+          for text in (widget.title, widget.alias, widget.unit or "")),
     ]
-    safety_words = [re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text).replace("_", " ").replace(".", " ")
-                    for text in names + labels]
-    if _safety_category(*safety_words):
+    if _safety_category(*names, *labels):
         raise EngineeringError("H11: safety-related scope requires the certified engineering workflow.")
     for name in names:
         if name.upper() in RESERVED:
@@ -118,8 +130,9 @@ def resolve_operand(
     upper = text.upper()
     if upper in {"TRUE", "FALSE"}:
         return upper == "TRUE", "BOOL"
-    if re.fullmatch(r"(?:DINT#)?-?\d+", upper, re.ASCII):
-        number = int(upper.removeprefix("DINT#"))
+    if literal := re.fullmatch(r"(?:DINT#)?(-?)0*(\d+)", upper, re.ASCII):
+        # Eleven digits exceed DINT. int() refuses very long text with an unrelated error.
+        number = int(literal[1] + literal[2][:11])
         if not -(2**31) <= number < 2**31:
             raise EngineeringError("Literal must fit in signed DINT.")
         if source == "rockwell" and upper.startswith("DINT#"):
@@ -249,18 +262,33 @@ def build_project(project: Project) -> dict[str, str]:
     return files
 
 
+def unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise EngineeringError(f"Duplicate JSON key: {key}")
+        data[key] = value
+    return data
+
+
+def load_project(path: Path) -> Project:
+    text = path.read_text(encoding="utf-8")
+    project = Project.model_validate_json(text)
+    json.loads(text, object_pairs_hook=unique_keys)
+    return project
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build draft PLC and HMI artifacts from a Rosetta project.")
     parser.add_argument("spec", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="New directory for generated files")
     args = parser.parse_args()
     try:
-        project = Project.model_validate_json(args.spec.read_text(encoding="utf-8"))
-        files = build_project(project)
+        files = build_project(load_project(args.spec))
         args.output.mkdir()
         for name, content in files.items():
             (args.output / name).write_text(content, encoding="utf-8", newline="")
-    except (OSError, ValidationError, EngineeringError) as exc:
+    except (OSError, ValueError) as exc:
         parser.exit(2, f"{exc}\n")
     return 0
 
