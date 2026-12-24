@@ -1,6 +1,7 @@
 import json, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
+from _util import run_module
 from plc_mcp.parsers.melsec import parse_melsec_il
 from plc_mcp.analysis.xref import build_xref
 from plc_mcp.analysis.semantics import flag_semantics
@@ -57,7 +58,10 @@ def test_emit_st_and_lint():
 def test_counter_ctu():
     p = _prog()
     st = emit_st(p, flag_semantics(p))
-    assert "cC10(CU :=" in st and "PV := D279" in st
+    # CODESYS Standard CTU.PV is WORD -> explicit conversion of the INT
+    # register (generic IEC target keeps "PV := D279", see
+    # test_stack_semantics.test_generic_target_ctu_preset_is_int)
+    assert "cC10(CU :=" in st and "PV := INT_TO_WORD(D279)" in st
     assert "cC10 : CTU;" in st
     assert "cC10 : TON" not in st
 
@@ -124,6 +128,4 @@ def test_safety_banner_in_emitted_st():
     assert "TODO [H11-SAFETY-BOUNDARY" in st
 
 if __name__ == "__main__":
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_"):
-            fn(); print("PASS", name)
+    run_module(globals())

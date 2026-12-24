@@ -1,13 +1,23 @@
 [project]
 name = "dummvinci-rosetta-plc"
-version = "0.3.0"
-description = "Deterministic PLC migration, portable Siemens/ABB/Logix routines and HMI engineering artifacts."
+version = "0.4.0"
+description = "Deterministic PLC migration to CODESYS-family and Siemens targets, portable Siemens/ABB/Logix routines and HMI engineering artifacts."
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.30,<2", "pydantic>=2.0"]
+# server.py targets mcp 2.x (MCPServer) and falls back to the 1.x FastMCP
+# import. 1.14 is the oldest 1.x that registers these tools (bisected: 1.13.1
+# and earlier fail); CI tests both the 1.14.0 floor and the latest 2.x.
+dependencies = ["mcp>=1.14,<3", "pydantic>=2.0"]
+
+[project.optional-dependencies]
+# XSD validation of emitted PLCopen XML (rosetta-plc validate-xml)
+validate = ["lxml>=4.9"]
+# everything the test suite uses as evidence: XSD validation + ST grammar
+dev = ["pytest>=7", "lxml>=4.9", "blark>=0.8"]
 
 [project.scripts]
 dummvinci-rosetta-plc = "plc_mcp.server:main"
+rosetta-plc = "plc_mcp.cli:main"
 rosetta-engineering = "plc_mcp.engineering:main"
 
 [build-system]
@@ -18,4 +28,9 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
+plc_mcp = ["schemas/*.xsd", "schemas/*.md"]
 "plc_mcp.analysis" = ["safety_patterns.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

@@ -81,6 +81,16 @@ class EngineeringTests(unittest.TestCase):
             self.assertTrue((output / "siemens.scl").is_file())
 
 
+def _failed(result):
+    # mcp 2.x renamed the camelCase result attributes of the 1.x client
+    return result.is_error if hasattr(result, "is_error") else result.isError
+
+
+def _structured(result):
+    return (result.structured_content if hasattr(result, "structured_content")
+            else result.structuredContent)
+
+
 class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
     async def test_engineering_tool_returns_artifacts(self):
         args = StdioServerParameters(command=sys.executable, args=["-m", "plc_mcp.server"],
@@ -89,7 +99,7 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 tools = await session.list_tools()
-                self.assertEqual(len(tools.tools), 10)
+                self.assertEqual(len(tools.tools), 15)
                 project = json.loads((ROOT / "samples/engineering/pump_status.json").read_text())
                 progress = []
 
@@ -99,27 +109,27 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
                 result = await session.call_tool(
                     "plc_build_engineering_project", {"project": project}, progress_callback=collect
                 )
-                self.assertFalse(result.isError, result.content)
-                self.assertIn("hmi.json", result.structuredContent)
-                self.assertTrue(all(TRADEMARK in value for value in result.structuredContent.values()))
+                self.assertFalse(_failed(result), result.content)
+                self.assertIn("hmi.json", _structured(result))
+                self.assertTrue(all(TRADEMARK in value for value in _structured(result).values()))
                 self.assertEqual([step for step, _, _ in progress], [1, 2])
                 self.assertTrue(all(message.startswith(TRADEMARK) for _, _, message in progress))
                 project["body"] = "#InspectPump := FALSE;\n#InspectPump := TRUE;"
                 invalid = await session.call_tool("plc_build_engineering_project", {"project": project})
-                self.assertTrue(invalid.isError)
+                self.assertTrue(_failed(invalid))
 
 
     async def test_progress_transport_does_not_mask_results(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock
 
-        from plc_mcp.server import branded_progress
+        from plc_mcp.server import ToolError, branded_progress
 
         ctx = SimpleNamespace(report_progress=AsyncMock(side_effect=BrokenPipeError()))
         async with branded_progress(ctx, "Draft generation"):
             output = "artifact"
         self.assertEqual(output, "artifact")
-        with self.assertRaisesRegex(ValueError, "original build error"):
+        with self.assertRaisesRegex(ToolError, "original build error"):
             async with branded_progress(ctx, "Draft generation"):
                 raise ValueError("original build error")
         self.assertEqual(ctx.report_progress.call_count, 4)
@@ -135,7 +145,7 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
                 parsed = await session.call_tool("plc_parse_melsec", {"params": {
                     "program_id": "demo", "source": "0 LD X0\n1 OUT Y0\n2 END",
                 }})
-                self.assertFalse(parsed.isError, parsed.content)
+                self.assertFalse(_failed(parsed), parsed.content)
                 progress = []
 
                 async def collect(step, total, message):
@@ -150,7 +160,7 @@ class EngineeringMcpTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(tool=tool):
                         progress.clear()
                         result = await session.call_tool(tool, {"params": payload}, progress_callback=collect)
-                        self.assertFalse(result.isError, result.content)
+                        self.assertFalse(_failed(result), result.content)
                         self.assertIn(TRADEMARK, result.content[0].text)
                         self.assertEqual([step for step, _, _ in progress], [1, 2])
                         self.assertTrue(all(message.startswith(TRADEMARK) for _, _, message in progress))
