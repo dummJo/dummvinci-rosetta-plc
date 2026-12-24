@@ -53,7 +53,13 @@ class Target:
     import_steps: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     unsupported_reason: str = ""
-    code_format: str = "plcopen"    # "plcopen" | "scl" (TIA source file)
+    # "plcopen" | "scl" (TIA source file) | "codesys4" (one text file per
+    # object, CODESYS 4 project folder)
+    code_format: str = "plcopen"
+    # prefix for library function blocks where unqualified access is off
+    fb_namespace: str = ""
+    # IDE releases the `ide_version` build setting accepts, oldest first
+    ide_versions: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -75,6 +81,16 @@ _UTIL = Library("Util", "common in large projects: BCD_TO_INT/INT_TO_BCD, "
 _OSCAT = Library("OSCAT BASIC", "optional third-party (open source) utility "
                  "library widely used on CODESYS; check licence and the "
                  "build for your runtime", required=False)
+
+# TIA Portal releases the SCL text is written for. It uses only wording that
+# is documented or seen in all of them; docs/IDE-HANDOFF.md has the evidence
+# per release. Compiled in none of them by this project.
+TIA_VERSIONS = ("V12", "V13", "V13 SP1", "V14", "V14 SP1", "V15", "V15.1",
+                "V16", "V17", "V18", "V19", "V20", "V21", "V21.1")
+# First release whose help lists Unicode encodings for source files (TIA
+# help V20, "Basics of using external source files"). The Openness manuals
+# V15 and V16 say "Only external files with the format ASCII are supported".
+TIA_UNICODE_FROM = "V20"
 
 _CODESYS_IMPORT = (
     "Project > Import PLCopenXML... and select plcopen/<project>.xml",
@@ -124,6 +140,40 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
                "dedicated profile (e.g. Eaton XSoft-CODESYS-3, Festo, Lenze, "
                "Bosch Rexroth ctrlX PLC, Delta, Inovance) — verify the OEM "
                "library names in its Library Manager.",)),
+    Target(
+        id="codesys_v4", vendor="CODESYS GmbH",
+        platform="CODESYS runtime V3.5 SP19 or higher",
+        ide="CODESYS 4 (file-based projects)",
+        codesys_based=True, supported=True, code_format="codesys4",
+        fb_namespace="Standard.",
+        libraries=(
+            Library("Standard", "TON, CTU and R_TRIG, called as "
+                    "Standard.TON and so on. Reference it in Libraries.json "
+                    "under the namespace Standard",
+                    reference="https://content.helpme-codesys.com/en/"
+                    "CODESYS%204/_c4_obj_libraries_json.html"),),
+        import_steps=(
+            "Create a device project in CODESYS 4. A CODESYS 3 project "
+            "cannot be opened or converted there",
+            "Copy the files from codesys4/ into the <application>.iecapp^ "
+            "folder of the project. Existing files with the same name are "
+            "overwritten, so commit the project first",
+            "Libraries.json: reference Standard, then run Resolve Libraries",
+            "TaskConfiguration.json: add PRG_<program> (the main POU of each "
+            "program) to \"calls\" of a cyclic task",
+            "I/O mapping: map GVL_IO variables to channels using "
+            "analysis/<program>/iomap.csv as the worksheet",
+            "Compile in the IDE, or run: c4-cli bootapp compile "
+            "--application <path>/<application>.iecapp",
+        ),
+        notes=(
+            "Not opened in CODESYS 4 yet. File names, encoding and layout "
+            "follow the CODESYS 4 help (file-based storage).",
+            "CODESYS 4 has no scripting interface, so there is no "
+            "ide/import_build.py in this bundle.",
+            "Retain: check that the controller supports VAR_GLOBAL RETAIN "
+            "for GVL_RETAIN.",
+        )),
     Target(
         id="beckhoff_twincat3", vendor="Beckhoff",
         platform="TwinCAT 3 PLC (CX / IPC)",
@@ -186,17 +236,19 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
     Target(
         id="siemens_tia", vendor="Siemens",
         platform="S7-1200 / S7-1500 (optimized blocks)",
-        ide="TIA Portal (STEP 7), external source files",
+        ide="TIA Portal V12 to V21.1 (STEP 7), external source files",
         codesys_based=False, supported=True, code_format="scl",
         qualified_access=False, ctu_pv_type="INT",
-        libraries=(Library("STEP 7 basic instructions", "TON_TIME, R_TRIG "
-                           "and F_TRIG, LibVersion 1.0 as seen in exported "
-                           "sources; TIA offers newer versions [VERIFY]"),),
+        ide_versions=TIA_VERSIONS,
+        libraries=(Library("STEP 7 basic instructions", "TON_TIME. The "
+                           "source names no instruction version, so the one "
+                           "set in your project applies"),),
         import_steps=(
             "Work on a project copy: generating blocks overwrites blocks "
             "with the same name without asking",
             "External source files > Add new external file: scl/FB_*.scl. "
-            "Keep the UTF-8 BOM if you edit a file",
+            "Keep the encoding if you edit a file (plain ASCII, or UTF-8 "
+            "with BOM when a comment has other characters)",
             "Right-click the source > Generate blocks from source",
             "Compile the PLC software. Generation alone does not check the "
             "source; errors only show when you compile",
@@ -209,6 +261,12 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
             "memory of the CPU against that section.",
             "The first-scan flag relies on the start value TRUE. Confirm "
             "when your CPU reloads start values (STOP->RUN, power-up).",
+            "Not seen before V20: the text 'VAR RETAIN' in a source file. "
+            "If an older release rejects it, change it to VAR and set the "
+            "retain column in the block interface. [VERIFY]",
+            "V12: no source file from this release was available for "
+            "comparison. [VERIFY]",
+            "S7-1200 G2 needs TIA Portal V20 or higher.",
             "Safety functions (H11) belong in STEP 7 Safety on an F-CPU, "
             "never in this standard block.",
         )),
@@ -238,10 +296,10 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
 DEFAULT_TARGET = "abb_ac500_v3"
 
 
-def get_target(target_id: str | None, for_emit: bool | str = False
-               ) -> Target:
-    """for_emit=True accepts any supported target; "plcopen" or "scl" also
-    requires that code format."""
+def get_target(target_id: str | None,
+               for_emit: bool | str | tuple[str, ...] = False) -> Target:
+    """for_emit=True accepts any supported target; one or more code formats
+    ("plcopen", "scl", "codesys4") also require one of those."""
     tid = (target_id or DEFAULT_TARGET).strip().lower()
     if tid not in TARGETS:
         raise ValueError(f"unknown target '{target_id}'. Available: "
@@ -251,12 +309,29 @@ def get_target(target_id: str | None, for_emit: bool | str = False
         family = "" if t.codesys_based else " (not CODESYS-based)"
         raise ValueError(f"target '{tid}'{family} is not supported for "
                          f"emission: {t.unsupported_reason}")
-    if isinstance(for_emit, str) and t.code_format != for_emit:
-        hint = ("use plc_emit_scl or plc_build_project" if
-                t.code_format == "scl" else "use the PLCopen/ST tools")
+    formats = (for_emit,) if isinstance(for_emit, str) else for_emit
+    if isinstance(formats, tuple) and t.code_format not in formats:
+        hint = {"scl": "use plc_emit_scl or plc_build_project",
+                "codesys4": "use plc_build_project or plc_export_project",
+                }.get(t.code_format, "use the PLCopen/ST tools")
         raise ValueError(f"target '{tid}' takes {t.code_format} sources, "
-                         f"not {for_emit}: {hint}")
+                         f"not {' or '.join(formats)}: {hint}")
     return t
+
+
+def resolve_ide_version(target: Target, version: str | None) -> str | None:
+    """Canonical release name ("v15.1" -> "V15.1"), or ValueError."""
+    if not version:
+        return None
+    if not target.ide_versions:
+        raise ValueError(f"ide_version is not used by target '{target.id}'")
+    wanted = " ".join(str(version).upper().split())
+    wanted = wanted if wanted.startswith("V") else f"V{wanted}"
+    if wanted not in target.ide_versions:
+        raise ValueError(f"unknown ide_version '{version}' for "
+                         f"'{target.id}'. Available: "
+                         f"{', '.join(target.ide_versions)}")
+    return wanted
 
 
 def list_targets() -> list[dict]:

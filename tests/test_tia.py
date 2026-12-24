@@ -13,9 +13,10 @@ from plc_mcp.analysis.semantics import EmissionRefused
 from plc_mcp.build import EXIT_SAFETY, BuildError, build_programs
 from plc_mcp.emitters.plcopen import lint_st
 from plc_mcp.emitters.project import ProjectOptions, emit_project
-from plc_mcp.emitters.scl import emit_tia_scl
+from plc_mcp.emitters.scl import _line_comments, emit_tia_scl
 from plc_mcp.emitters.st import emit_st
 from plc_mcp.parsers.melsec import parse_melsec_il
+from plc_mcp.targets import TIA_VERSIONS
 
 SAMPLES = ("process_excerpt.il", "stack_blocks.il")
 
@@ -68,18 +69,47 @@ def test_only_tia_instructions_are_used():
                              r"END_PROGRAM|GVL_|\bCTU", code), name
         for shift in re.findall(r"\bSH[LR]\([^,]*,[^)]*\)", code):
             assert "IN :=" in shift and "N := 16" in shift, shift
-        for fb in re.findall(r": (\w*(?:TON|TRIG)\w*);", code):
-            assert (f"{{InstructionName := '{fb}'; LibVersion := '1.0'}} "
-                    f": {fb};") in code
-            assert fb in ("TON_TIME", "R_TRIG", "F_TRIG")
+        types = set(re.findall(r"^      \w+ : (\w+)", code, re.M))
+        assert types <= {"Bool", "Int", "DInt", "TON_TIME"}, types
+
+
+def test_text_works_for_every_release():
+    """V12..V21.1 get one text: no pragma that a release does not know, no
+    edge block that needs firmware V4.0, ASCII, '//' comments only."""
+    for name in SAMPLES:
+        scl = emit_tia_scl(_prog(name))
+        assert "InstructionName" not in scl and "PartName" not in scl
+        assert not re.search(r"\b[RF]_TRIG\b", scl)
+        assert scl.isascii()
+        assert not re.search(r"\(\*(?!UNMAPPED|TODO \[H3\])", scl), name
+
+
+def test_comment_rewrite_never_swallows_code():
+    prog = parse_melsec_il("0 LD X0\n1 OUT M0 ; a\n2 LD M0\n3 OUT Y0")
+    st = _code(emit_tia_scl(prog))
+    assert "#xM0 := #xDI_X0;" in st and "#xDO_Y0 := #xM0;" in st
+    text = "a := (*UNMAPPED Q1*) + b; (* x *)\n(* y\n   z *)\nc := 1;"
+    assert _line_comments(text) == (
+        "a := (*UNMAPPED Q1*) + b; // x\n// y\n// z\nc := 1;")
+
+
+def test_edges_are_stored_bits():
+    scl = emit_tia_scl(parse_melsec_il(
+        "0 LDP X0\n1 OUT Y0\n2 LDF X1\n3 OUT Y1\n4 LD X2\n5 PLS M1"))
+    assert ("#rtS0_Q := (#xDI_X0) AND NOT #rtS0_M;\n#rtS0_M := #xDI_X0;\n"
+            "#xDO_Y0 := #rtS0_Q;") in scl
+    assert ("#ftS2_Q := #ftS2_M AND NOT (#xDI_X1);\n#ftS2_M := #xDI_X1;\n"
+            "#xDO_Y1 := #ftS2_Q;") in scl
+    assert "#xM1 := #trigM1_Q;" in scl
 
 
 def test_counter_is_explicit_and_not_retentive():
     prog = parse_melsec_il("0 LD X0\n1 OUT C1 K5\n2 LD X1\n3 RST C1\n"
                            "4 LD C1\n5 OUT Y0\n6 LD> C1 K2\n7 OUT Y1")
     scl = emit_tia_scl(prog)
-    assert ("#rtS1(CLK := #xDI_X0);\n"
-            "IF #rtS1.Q AND (#icC1 < 32767) THEN #icC1 := #icC1 + 1; "
+    assert ("#rtS1_Q := (#xDI_X0) AND NOT #rtS1_M;\n"
+            "#rtS1_M := #xDI_X0;\n"
+            "IF #rtS1_Q AND (#icC1 < 32767) THEN #icC1 := #icC1 + 1; "
             "END_IF;\n"
             "#xcC1 := (#icC1 >= 5);") in scl
     assert "IF #xDI_X1 THEN #icC1 := 0; #xcC1 := FALSE; END_IF;" in scl
@@ -132,12 +162,12 @@ def test_build_writes_importable_encoding_and_names():
         assert not (out / "ide").exists()
         for f in files:
             raw = (out / "scl" / f).read_bytes()
-            assert raw.startswith(b"\xef\xbb\xbfFUNCTION_BLOCK")
-            issues = lint_st(raw.decode("utf-8-sig"))["issues"]
+            assert raw.startswith(b"FUNCTION_BLOCK")
+            issues = lint_st(raw.decode("ascii"))["issues"]
             assert not [i for i in issues if "mismatch" in i], issues
         # the I/O worksheet names the variables of the block
         csv = (out / "analysis/PROCESS_EXCERPT/iomap.csv").read_text()
-        scl = (out / "scl/FB_PROCESS_EXCERPT.scl").read_text("utf-8-sig")
+        scl = (out / "scl/FB_PROCESS_EXCERPT.scl").read_text("ascii")
         for row in csv.splitlines()[1:]:
             assert re.search(rf"^      {row.split(',')[5]} :", scl, re.M), row
         assert "Generate blocks from source" in (out / "IMPORT.md"
@@ -152,6 +182,47 @@ def test_build_writes_importable_encoding_and_names():
             assert "max_networks_per_pou" in str(e)
         else:
             raise AssertionError("segmentation silently ignored")
+
+
+def _build(out, prog, **kw):
+    res = build_programs([prog], target="siemens_tia", output_dir=out, **kw)
+    return res, (out / "scl/FB_P.scl").read_bytes()
+
+
+def test_non_ascii_comments_per_release():
+    prog = parse_melsec_il("[SYMBOLS]\nX0 \u5165\u529b\nY0 run\n[PROGRAM]\n"
+                           "0 LD X0\n1 OUT Y0", name="P")
+    with tempfile.TemporaryDirectory() as d:
+        texts = {}
+        for i, ver in enumerate((None, *TIA_VERSIONS)):
+            out = Path(d) / str(i)
+            res, raw = _build(out, prog, ide_version=ver)
+            assert res.manifest["options"]["ide_version"] == ver
+            note = "outside ASCII" in (out / "IMPORT.md").read_text("utf-8")
+            old = ver is not None and int(re.findall(r"\d+", ver)[0]) < 20
+            assert note is old and raw.isascii() is old, ver
+            assert raw.startswith(b"\xef\xbb\xbf") is not old, ver
+            texts.setdefault(old, set()).add(raw)
+        assert len(texts[True]) == len(texts[False]) == 1
+        assert b"\\u5165\\u529b" in texts[True].pop()
+        assert "\u5165\u529b" in texts[False].pop().decode("utf-8-sig")
+
+
+def test_ide_version_is_checked():
+    prog = parse_melsec_il("0 LD X0\n1 OUT Y0", name="P")
+    with tempfile.TemporaryDirectory() as d:
+        res, _ = _build(Path(d) / "a", prog, ide_version="15.1")
+        assert res.manifest["options"]["ide_version"] == "V15.1"
+        for target, ver in (("siemens_tia", "V11"), ("siemens_tia", "V22"),
+                            ("codesys_v35", "V17")):
+            try:
+                build_programs([prog], target=target, ide_version=ver,
+                               output_dir=Path(d) / "b")
+            except BuildError as e:
+                assert "ide_version" in str(e)
+            else:
+                raise AssertionError((target, ver))
+            assert not (Path(d) / "b").exists()
 
 
 def test_refused_build_has_no_scl():

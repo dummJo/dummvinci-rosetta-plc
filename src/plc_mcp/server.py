@@ -268,8 +268,8 @@ class EmitStInput(ProgramRef):
     pou_name: str = Field("PRG_Converted", max_length=64)
     target: str = Field(DEFAULT_TARGET, description=(
         "Target profile id (see plc_list_targets), e.g. abb_ac500_v3, "
-        "codesys_v35, beckhoff_twincat3, schneider_machine_expert, "
-        "wago_codesys35, generic_plcopen"))
+        "codesys_v35, codesys_v4, beckhoff_twincat3, "
+        "schneider_machine_expert, wago_codesys35, generic_plcopen"))
     naming: str = Field("legacy", description=(
         "'legacy' (M500, xDI_X8B) or 'symbolic' (address + sanitised "
         "comment, e.g. xDI_X8B_LSW_11_vibration)"))
@@ -336,9 +336,10 @@ class EmitSclInput(BaseModel):
           annotations=_read_only("Emit Siemens SCL external source"))
 async def plc_emit_scl(params: EmitSclInput, ctx: Context) -> str:
     """Emit one S7-1200/1500 function block as a TIA Portal external source.
-    Save the text as .scl in UTF-8 with BOM, or use plc_build_project /
-    plc_export_project with target siemens_tia, which writes the file.
-    Not yet generated or compiled in a real TIA Portal."""
+    The same text is meant for TIA Portal V12 to V21.1. Save it as plain
+    ASCII, or as UTF-8 with BOM if a comment has other characters;
+    plc_build_project and plc_export_project with target siemens_tia do that
+    for you. Not yet compiled in a real TIA Portal."""
     async with branded_progress(ctx, "Siemens SCL emission"):
         if params.program_id is None:
             return emit_scl(params.st_code, params.fb_name)
@@ -391,6 +392,7 @@ async def plc_generate_report(params: ReportInput, ctx: Context) -> str:
 async def plc_list_targets(ctx: Context) -> str:
     """List target profiles: CODESYS-family platforms (ABB AC500 V3,
     CODESYS V3.5, Beckhoff TwinCAT 3, Schneider Machine Expert, WAGO),
+    CODESYS 4 (one text file per object),
     Siemens TIA Portal (SCL source files), the strict-IEC generic profile,
     and platforms that are NOT supported
     (Rockwell Logix: not CODESYS; AC500 V2: CoDeSys 2.3) with the reason.
@@ -457,6 +459,9 @@ class ExportInput(ProjectEmitInput):
     force: bool = Field(False, description=(
         "Allow writing into a non-empty directory that is not a previous "
         "build. Leave False unless the user asked for it."))
+    ide_version: Optional[str] = Field(None, max_length=16, description=(
+        "Only for siemens_tia: TIA Portal release, V12 to V21.1. Before V20 "
+        "it keeps source files in plain ASCII."))
     profile_json: Optional[str] = Field(None, description=(
         "Optional I/O profile JSON for the iomap worksheet"))
 
@@ -477,7 +482,7 @@ async def plc_export_project(params: ExportInput, ctx: Context) -> str:
             max_networks_per_pou=params.max_networks_per_pou,
             timer_base_ms=params.timer_base_ms,
             output_dir=params.output_dir, force=params.force,
-            io_profile=profile)
+            io_profile=profile, ide_version=params.ide_version)
         return _build_summary(res)
 
 

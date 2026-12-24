@@ -164,9 +164,35 @@ class Translator:
         return self._q(name, kind)
 
     def _local_fb(self, name: str, fb: str, comment: str) -> str:
-        if name not in self.locals:
-            self.locals[name] = VarDecl(name, fb, "local", comment=comment)
         self.fb_types.add(fb)
+        return self._local(name, fb, comment)
+
+    # Rising edges use R_TRIG here; a target without it sets this to False.
+    rising_fb = True
+
+    def _edge(self, name: str, cond: str, rising: bool, comment: str
+              ) -> tuple[list[str], str]:
+        """(statements run every scan, expression that is TRUE for one scan).
+
+        Falling edges never use F_TRIG. With the published body
+        (Q := NOT CLK AND NOT M; M := NOT CLK, M initially FALSE,
+        help.plc.abb.com/F_TRIG.html) it fires in the first scan while the
+        input is OFF; other vendor pages describe the opposite. A stored
+        bit has one meaning everywhere: no falling edge without an ON.
+        """
+        if rising and self.rising_fb:
+            inst = self._local_fb(name, "R_TRIG", comment)
+            return [f"{inst}(CLK := {cond});"], f"{inst}.Q"
+        q = self._local(f"{name}_Q", "BOOL", comment)
+        old = self._local(f"{name}_M", "BOOL", f"last scan, {comment}")
+        now = f"({cond}) AND NOT {old}" if rising else \
+            f"{old} AND NOT ({cond})"
+        return [f"{q} := {now};", f"{old} := {cond};"], q
+
+    def _local(self, name: str, iec_type: str, comment: str) -> str:
+        if name not in self.locals:
+            self.locals[name] = VarDecl(name, iec_type, "local",
+                                        comment=comment)
         return name
 
     def first_scan_ref(self) -> str:
@@ -289,11 +315,8 @@ class Translator:
                 f"WORD_TO_INT(DWORD_TO_WORD({upper}));")
 
     def _temp(self, name: str, a: Instruction) -> str:
-        if name not in self.locals:
-            self.locals[name] = VarDecl(
-                name, "DINT", "local",
-                comment=f"32-bit work value (step {a.step})")
-        return name
+        return self._local(name, "DINT",
+                           f"32-bit work value (step {a.step})")
 
     def word_target(self, d: Device) -> Optional[str]:
         if d.indexed:
@@ -359,12 +382,10 @@ class Translator:
                 d = ops[0]
                 if op in _EDGE_RISE or op in _EDGE_FALL:
                     rise = op in _EDGE_RISE
-                    inst = self._local_fb(
-                        f"{'rt' if rise else 'ft'}S{ins.step}",
-                        "R_TRIG" if rise else "F_TRIG",
-                        f"{op.value} {d.raw} edge memory (step {ins.step})")
-                    lines.append(f"{inst}(CLK := {self.bit(d)});")
-                    e = f"{inst}.Q"
+                    run, e = self._edge(
+                        f"{'rt' if rise else 'ft'}S{ins.step}", self.bit(d),
+                        rise, f"{op.value} {d.raw} edge (step {ins.step})")
+                    lines.extend(run)
                 else:
                     e = self.bit(d)
                     if op in _NEGATED:
@@ -427,10 +448,9 @@ class Translator:
         before: list[str] = []
         if is_pulse_form(a) and a.op not in (Op.BMOV, Op.FMOV, Op.TO,
                                              Op.FROM):
-            trig = self._local_fb(f"rtS{a.step}", "R_TRIG",
-                                  f"{source_mnemonic(a)} pulse execution "
-                                  f"(step {a.step})")
-            before, cond = [f"{trig}(CLK := {cond});"], f"{trig}.Q"
+            before, cond = self._edge(
+                f"rtS{a.step}", cond, True,
+                f"{source_mnemonic(a)} pulse execution (step {a.step})")
 
         def guarded(stmt: str) -> str:
             if cond == "TRUE":
@@ -472,13 +492,11 @@ class Translator:
             tgt = self.bit_target(d0)
             if not tgt:
                 return untranslated("pulse to a non-bit device")
-            fb = "R_TRIG" if a.op is Op.PLS else "F_TRIG"
             name = f"trig{d0.raw}" if self._pulse_count[d0.raw] <= 1 \
                 else f"trig{d0.raw}_S{a.step}"
-            trig = self._local_fb(name, fb, f"{a.op.value} {d0.raw} "
-                                  f"(step {a.step})")
-            return [f"{trig}(CLK := {cond});  (* {fb} *)",
-                    f"{tgt} := {trig}.Q;{symc}"]
+            run, pulse = self._edge(name, cond, a.op is Op.PLS,
+                                    f"{a.op.value} {d0.raw} (step {a.step})")
+            return run + [f"{tgt} := {pulse};{symc}"]
         if a.op in _PAIR_OPS:
             stmt = self._pair_statement(a)
             if stmt is None:
@@ -619,25 +637,29 @@ def draft_header(title: str, prog: Program, target: Target,
         "   - retentive devices are L and R only (latch ranges configured"
         " for M/D/T/C are not modelled)\n"
         f"   - {counters}\n"
-        "   - edge and pulse instructions fire in the first scan if their"
-        " condition is already TRUE\n"
+        "   - rising edges and pulse instructions fire in the first scan if"
+        " their condition is already TRUE; falling edges do not\n"
         + notes +
         "   ============================================================= *)\n")
 
 
-def decl_line(v: VarDecl, address: Optional[str] = None) -> str:
+def decl_line(v: VarDecl, address: Optional[str] = None,
+              fb_namespace: str = "") -> str:
+    """fb_namespace: "Standard." where library access must be qualified."""
     at = f" AT {address}" if address else ""
     init = f" := {v.init}" if v.init is not None else ""
     com = f"  (* {neutralize_comment(v.comment)} *)" if v.comment else ""
-    return f"    {v.name}{at} : {v.iec_type}{init};{com}"
+    kind = f"{fb_namespace if v.is_fb else ''}{v.iec_type}"
+    return f"    {v.name}{at} : {kind}{init};{com}"
 
 
-def var_block(keyword: str, decls, address_of=None) -> str:
+def var_block(keyword: str, decls, address_of=None,
+              fb_namespace: str = "") -> str:
     decls = list(decls)
     if not decls:
         return ""
-    lines = "\n".join(decl_line(v, address_of(v) if address_of else None)
-                      for v in decls)
+    lines = "\n".join(decl_line(v, address_of(v) if address_of else None,
+                                fb_namespace) for v in decls)
     return f"{keyword}\n{lines}\nEND_VAR\n"
 
 
@@ -654,7 +676,7 @@ def emit_st(prog: Program, flags: dict | None = None,
     recomputed so a caller cannot emit past the gate (EmissionRefused)."""
     validate_iec_identifier(pou_name, "pou_name")
     flags = require_emittable(prog, pou_name)
-    tgt = get_target(target, for_emit="plcopen")
+    tgt = get_target(target, for_emit=("plcopen", "codesys4"))
     tr = Translator(prog, tgt, naming=naming, timer_base_ms=timer_base_ms)
     by_step = flags_by_step(flags)
     body: list[str] = []
@@ -675,7 +697,7 @@ def emit_st(prog: Program, flags: dict | None = None,
         f"PROGRAM {pou_name}\n"
         + var_block("VAR_INPUT", of("input"))
         + var_block("VAR_OUTPUT", of("output"))
-        + var_block("VAR", plain)
+        + var_block("VAR", plain, fb_namespace=tgt.fb_namespace)
         + var_block(f"VAR {tgt.retain_keyword}", of("retain"))
     )
     return (draft_header(pou_name, prog, tgt, timer_base_ms, flags)

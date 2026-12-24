@@ -4,13 +4,21 @@ One legacy program becomes one FUNCTION_BLOCK. What differs from the CODESYS
 draft, with the source for each rule ("TIA help" = docs.tia.siemens.cloud,
 STEP 7 V20/V21.1 information system):
 
-  - file encoding UTF-8 *with BOM*: TIA help, "Basics of using external
-    source files" does not list UTF-8 without BOM
+  - one text for TIA Portal V12 to V21.1: only wording documented or seen in
+    all releases is used. docs/IDE-HANDOFF.md lists the evidence per release
+  - 7-bit ASCII when the comments allow it, else UTF-8 with BOM. V20 help,
+    "Basics of using external source files" lists no UTF-8 without BOM; the
+    Openness manuals V15 and V16 support ASCII only
+  - comments start with "//": V21.1 help, rules for external source files.
+    Only an (*UNMAPPED ...*) hole inside a statement stays as it is
   - only RETAIN and DB_SPECIFIC exist as section attributes, and single-tag
     retentivity needs optimized access: TIA help, "Declaration sections"
   - on-delay timers are TON_TIME multi-instances: TIA help, "TON: Generate
-    on-delay". The {InstructionName ...} pragma is what exported sources
-    carry; whether it is mandatory is not documented [VERIFY]
+    on-delay". No {InstructionName ...} pragma: exports before V15 call it
+    OriginalPartName, and before V15 a source with a pinned instruction
+    version changed the whole program to it (V15 readme, p. 47)
+  - edges are stored bits, not R_TRIG/F_TRIG, which an S7-1200 only has from
+    firmware V4.0 (S7-1200 Easy Book, 03/2014)
   - counters are plain edge-and-count logic, not CTU_INT. TIA help, "CTU:
     Count up" says to use a counter at a single point of the program (MELSEC
     counts and resets in different networks) and makes an optimized
@@ -24,11 +32,12 @@ Not generated in TIA Portal yet; see feature_list.json
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from ..analysis.semantics import require_emittable
 from ..ir import Device, DeviceClass, Program, validate_iec_identifier
-from ..targets import Target, get_target
+from ..targets import TIA_UNICODE_FROM, TIA_VERSIONS, Target, get_target
 from .st import (FIRST_SCAN, Translator, VarDecl, draft_header,
                  flags_by_step, neutralize_comment, network_header,
                  sorted_decls)
@@ -38,11 +47,19 @@ BOM = "\ufeff"
 
 _PREFIX = {DeviceClass.INTERNAL: "x", DeviceClass.LATCH: "x",
            DeviceClass.DATA: "i", DeviceClass.FILE: "i"}
-_TIA_FB = {"TON": "TON_TIME", "R_TRIG": "R_TRIG", "F_TRIG": "F_TRIG"}
-_TIA_TYPE = {"BOOL": "Bool", "INT": "Int", "DINT": "DInt"}
+_TIA_TYPE = {"BOOL": "Bool", "INT": "Int", "DINT": "DInt",
+             "TON": "TON_TIME"}
+# signs this tool writes itself, in plain ASCII
+_PLAIN = str.maketrans({"\u2122": "(TM)", "\u2014": "-", "\u2013": "-",
+                        "\u2192": "->", "\u2264": "<=", "\u2265": ">=",
+                        "\u00d7": "x"})
+# a (* comment *) with nothing but blanks after it on its line
+_TAIL_COMMENT = re.compile(r"\(\*((?:(?!\*\)).)*)\*\)[ \t]*$", re.S | re.M)
 
 
 class SclTranslator(Translator):
+
+    rising_fb = False
 
     def _base_name(self, d: Device) -> str:
         return _PREFIX.get(d.dclass, "") + super()._base_name(d)
@@ -51,11 +68,8 @@ class SclTranslator(Translator):
         self.used.add(name)
         return f"#{name}"
 
-    def _local_fb(self, name: str, fb: str, comment: str) -> str:
-        return "#" + super()._local_fb(name, fb, comment)
-
-    def _temp(self, name, a) -> str:
-        return "#" + super()._temp(name, a)
+    def _local(self, name: str, iec_type: str, comment: str) -> str:
+        return "#" + super()._local(name, iec_type, comment)
 
     def _shift(self, fn: str, value: str) -> str:
         return f"{fn}(IN := {value}, N := 16)"
@@ -77,13 +91,12 @@ class SclTranslator(Translator):
 
     def counter_call(self, d: Device, cond: str, pv: str, step: int
                      ) -> list[str]:
-        edge = self._local_fb(f"rtS{step}", "R_TRIG",
-                              f"{d.raw} count edge (step {step})")
+        run, edge = self._edge(f"rtS{step}", cond, True,
+                               f"{d.raw} count edge (step {step})")
         cv, q = self.counter_value(d), self.counter_contact(d)
-        return [f"{edge}(CLK := {cond});",
-                f"IF {edge}.Q AND ({cv} < 32767) THEN {cv} := {cv} + 1; "
-                f"END_IF;",
-                f"{q} := ({cv} >= {pv});"]
+        return run + [
+            f"IF {edge} AND ({cv} < 32767) THEN {cv} := {cv} + 1; END_IF;",
+            f"{q} := ({cv} >= {pv});"]
 
     def counter_reset(self, d: Device) -> str:
         return (f"{self.counter_value(d)} := 0; "
@@ -91,12 +104,32 @@ class SclTranslator(Translator):
 
 
 def _decl(v: VarDecl) -> str:
-    fb = _TIA_FB.get(v.iec_type)
-    kind = (f" {{InstructionName := '{fb}'; LibVersion := '1.0'}} : {fb}"
-            if fb else f" : {_TIA_TYPE[v.iec_type]}")
     init = f" := {v.init}" if v.init is not None else ""
     com = f"   // {neutralize_comment(v.comment)}" if v.comment else ""
-    return f"      {v.name}{kind}{init};{com}"
+    return f"      {v.name} : {_TIA_TYPE[v.iec_type]}{init};{com}"
+
+
+def _line_comments(text: str) -> str:
+    def convert(m: re.Match) -> str:
+        lines = [ln.strip() for ln in m.group(1).strip().split("\n")]
+        return "\n".join(f"// {ln}".rstrip() for ln in lines)
+    return _TAIL_COMMENT.sub(convert, text)
+
+
+def scl_file_text(text: str, ide_version: Optional[str] = None
+                  ) -> tuple[str, bool]:
+    """(file content, True when characters had to be escaped).
+
+    Emitted code is ASCII; only comments copied from the source program can
+    hold other characters. For a release before TIA_UNICODE_FROM they are
+    written as escapes like \\u5165, so nothing is lost or guessed.
+    """
+    if text.isascii():
+        return text, False
+    if ide_version and TIA_VERSIONS.index(ide_version) \
+            < TIA_VERSIONS.index(TIA_UNICODE_FROM):
+        return text.encode("ascii", "backslashreplace").decode("ascii"), True
+    return BOM + text, False
 
 
 def _section(keyword: str, decls) -> list[str]:
@@ -109,8 +142,8 @@ def _section(keyword: str, decls) -> list[str]:
 def emit_tia_scl(prog: Program, fb_name: str = "FB_Converted",
                  naming: str = "legacy", timer_base_ms: int = 100,
                  target: Optional[Target] = None) -> str:
-    """SCL source text without BOM (writers of .scl files must add it).
-    Raises EmissionRefused like every other emitter."""
+    """SCL source text. Writers of .scl files pass it through
+    scl_file_text(). Raises EmissionRefused like every other emitter."""
     return translate_scl(prog, fb_name, naming, timer_base_ms, target)[0]
 
 
@@ -145,4 +178,5 @@ def translate_scl(prog: Program, fb_name: str, naming: str,
         *body,
         "END_FUNCTION_BLOCK", ""])
     # "(/*" would open a TIA multilingual comment
-    return text.replace("(/*", "(/ *"), of("input", "output")
+    text = _line_comments(text.translate(_PLAIN).replace("(/*", "(/ *"))
+    return text, of("input", "output")

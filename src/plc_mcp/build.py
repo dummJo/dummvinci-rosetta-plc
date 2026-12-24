@@ -52,11 +52,11 @@ from .analysis.xref import build_xref
 from .emitters.plcopen import FIXED_TIMESTAMP
 from .emitters.project import (ProjectModel, ProjectOptions, emit_project,
                                emit_scl_project, program_ids)
-from .emitters.scl import BOM
+from .emitters.scl import scl_file_text
 from .ir import Program
 from .parsers.melsec import parse_melsec_il
 from .parsers.symbols import load_symbols, merge_symbols, read_text_file
-from .targets import get_target
+from .targets import get_target, resolve_ide_version
 
 EXIT_OK, EXIT_ERROR, EXIT_BLOCKERS, EXIT_SAFETY = 0, 1, 2, 3
 MANIFEST = "MANIFEST.json"
@@ -64,7 +64,7 @@ SIGNATURE = "dummvinci-rosetta-plc build"
 
 CONFIG_KEYS = {"project", "target", "naming", "max_networks_per_pou",
                "timer_base_ms", "output_dir", "programs", "io_profile",
-               "timestamp", "task_interval_ms", "libraries"}
+               "timestamp", "task_interval_ms", "libraries", "ide_version"}
 PROGRAM_KEYS = {"id", "source", "dialect", "symbols", "io_profile"}
 _PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 _IDE_SCRIPT = Path(__file__).parent / "ide" / "codesys_import_build.py"
@@ -174,7 +174,8 @@ def build_from_config(config_path, out_dir=None, force: bool = False
         output_dir=out, force=force, io_profile=cfg.get("io_profile"),
         timestamp=cfg.get("timestamp"),
         task_interval_ms=int(cfg.get("task_interval_ms", 10)),
-        libraries=cfg.get("libraries"), inputs=inputs)
+        libraries=cfg.get("libraries"), inputs=inputs,
+        ide_version=cfg.get("ide_version"))
 
 
 # ----------------------------------------------------------------- outputs
@@ -202,11 +203,14 @@ def _iomap_csv(io_map: dict, model: Optional[ProjectModel],
 
 
 def _import_md(model: ProjectModel, libraries: list[dict],
-               shared_io: bool = False) -> str:
+               shared_io: bool = False, ide_version: Optional[str] = None,
+               escaped: tuple[str, ...] = ()) -> str:
     t = model.target
     lines = [f"# Import checklist — {model.options.project_name}", "",
              f"Target profile: **{t.id}** — {t.vendor}, {t.platform}",
-             f"IDE: {t.ide}", "",
+             f"IDE: {t.ide}"
+             + (f"; build setting ide_version {ide_version}"
+                if ide_version else ""), "",
              "> Draft output. The IDE is the compile authority; cold I/O "
              "checkout and FAT remain mandatory. Not validated by a real "
              "IDE import yet (feature_list: codesys-ide-import-validation).",
@@ -219,7 +223,12 @@ def _import_md(model: ProjectModel, libraries: list[dict],
                   "their proposals overlap. Give each program its own "
                   "`io_profile` in the project config (its own modules) "
                   "before using the worksheets."]
-    if t.codesys_based and t.id != "beckhoff_twincat3":
+    if escaped:
+        lines += ["", f"> Comments in {', '.join(escaped)} hold characters "
+                  f"outside ASCII. {ide_version} is only known to read ASCII "
+                  "source files, so they are written as escapes like "
+                  "`\\u5165`."]
+    if _has_ide_script(t):
         lines += ["", "## Scripted import and compile check", "",
                   "`ide/import_build.py` does the import and build on a copy "
                   "of your project and writes every compiler message to "
@@ -247,6 +256,11 @@ def _import_md(model: ProjectModel, libraries: list[dict],
                      f"{s['MINOR']} | {verdict} |")
     lines.append("")
     return "\n".join(lines)
+
+
+def _has_ide_script(target) -> bool:
+    return (target.codesys_based and target.code_format == "plcopen"
+            and target.id != "beckhoff_twincat3")
 
 
 def _refused_md(refused: dict[str, str]) -> str:
@@ -297,11 +311,13 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
                    timestamp: Optional[str] = None,
                    task_interval_ms: int = 10,
                    libraries: Optional[list] = None,
-                   inputs: Optional[list] = None) -> BuildResult:
+                   inputs: Optional[list] = None,
+                   ide_version: Optional[str] = None) -> BuildResult:
     if output_dir is None:
         raise BuildError("output_dir is required")
     try:
         tgt = get_target(target, for_emit=True)
+        ide_version = resolve_ide_version(tgt, ide_version)
     except ValueError as e:
         raise BuildError(str(e)) from e
     ts = _resolve_timestamp(timestamp)
@@ -333,12 +349,18 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
         None if tgt.id.startswith("abb_") else GENERIC_PROFILE)
 
     files: dict[str, str] = {}
+    escaped: list[str] = []
     if model and tgt.code_format == "scl":
         for pou in model.pous:
-            files[f"scl/{pou.name}.scl"] = BOM + pou.body
+            rel = f"scl/{pou.name}.scl"
+            files[rel], changed = scl_file_text(pou.body, ide_version)
+            escaped += [rel] if changed else []
+    elif model and tgt.code_format == "codesys4":
+        for name, text in model.codesys4_files().items():
+            files[f"codesys4/{name}"] = text
     elif model:
         files[f"plcopen/{project}.xml"] = model.plcopen_xml()
-        if tgt.codesys_based and tgt.id != "beckhoff_twincat3":
+        if _has_ide_script(tgt):
             files["ide/import_build.py"] = _IDE_SCRIPT.read_text("utf-8")
         for name, text in model.st_files().items():
             files[f"st/{name}"] = text
@@ -379,7 +401,8 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
             ensure_ascii=False) + "\n"
         shared_io = len(programs) > 1 and not all(
             "io_profile" in p.meta for p in programs)
-        files["IMPORT.md"] = _import_md(model, all_libs, shared_io)
+        files["IMPORT.md"] = _import_md(model, all_libs, shared_io,
+                                        ide_version, tuple(escaped))
     else:
         files["EMISSION_REFUSED.md"] = _refused_md(refused)
     safety_boundary = any(s["safety_boundary"]
@@ -398,6 +421,7 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
                     "max_networks_per_pou": max_networks_per_pou,
                     "timer_base_ms": timer_base_ms,
                     "task_interval_ms": task_interval_ms,
+                    "ide_version": ide_version,
                     "io_profile": (profile or {}).get(
                         "profile_name", "AC500 S500 default")},
         "inputs": inputs or [],

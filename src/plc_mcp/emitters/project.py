@@ -100,6 +100,13 @@ class ProjectModel:
     def main_pous(self) -> list[str]:
         return [p.name for p in self.pous if p.kind == "main"]
 
+    def codesys4_files(self) -> dict[str, str]:
+        """CODESYS 4 names: <program>.prg.st and <list>.gvl ("Workspaces and
+        File Types" in the CODESYS 4 help)."""
+        gvls = {f"{g.name}.st": f"{g.name}.gvl" for g in self.gvls}
+        return {gvls.get(name, f"{name[:-3]}.prg.st"): text
+                for name, text in self.st_files().items()}
+
     @property
     def libraries(self) -> dict:
         return {
@@ -126,16 +133,18 @@ class ProjectModel:
                 else ""
             kw = "VAR_GLOBAL" + (f" {g.retain_kw}" if g.retain_kw else "")
             files[f"{g.name}.st"] = head + pragma + var_block(
-                kw, g.vars, g.address_of)
+                kw, g.vars, g.address_of, self.target.fb_namespace)
         for p in self.pous:
             files[f"{p.name}.st"] = (
                 p.header + f"PROGRAM {p.name}\n"
-                + var_block("VAR", p.locals)
+                + var_block("VAR", p.locals,
+                            fb_namespace=self.target.fb_namespace)
                 + var_block("VAR_EXTERNAL", p.externals)
                 + "\n" + p.statements + "\nEND_PROGRAM\n")
         return files
 
     def plcopen_xml(self) -> str:
+        get_target(self.target.id, for_emit="plcopen")
         pous = [PouSpec(p.name, p.body, [("localVars", p.locals, {}),
                                          ("externalVars", p.externals, {})])
                 for p in self.pous]
@@ -221,7 +230,7 @@ def emit_scl_project(items: list[tuple[Program, dict]],
 def emit_project(items: list[tuple[Program, dict]],
                  options: Optional[ProjectOptions] = None) -> ProjectModel:
     opt = options or ProjectOptions()
-    tgt = get_target(opt.target, for_emit="plcopen")
+    tgt = get_target(opt.target, for_emit=("plcopen", "codesys4"))
     if not items:
         raise ValueError("no programs to emit")
     progs = [p for p, _ in items]

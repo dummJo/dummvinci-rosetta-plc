@@ -54,20 +54,24 @@ def test_edge_contacts_use_per_instruction_trig_instances():
     assert "(*EDGE" not in st
     assert "rtS40(CLK := xDI_X14);" in st
     assert "M30 := rtS40.Q;" in st
-    assert "ftS43(CLK := xDI_X15);" in st
-    assert "M32 := (M31 AND ftS43.Q);" in st
+    assert ("ftS43_Q := ftS43_M AND NOT (xDI_X15);\n"
+            "ftS43_M := xDI_X15;") in st
+    assert "M32 := (M31 AND ftS43_Q);" in st
     assert "rtS40 : R_TRIG;" in st
-    assert "ftS43 : F_TRIG;" in st
+    assert "ftS43_M : BOOL;" in st
     # the trig call must come before the statement that reads it
     assert st.index("rtS40(CLK :=") < st.index("M30 := rtS40.Q;")
 
 
-def test_plf_declares_falling_edge_trigger():
+def test_falling_edges_need_an_on_first():
+    # F_TRIG with the published body fires in the first scan while the input
+    # is OFF; the stored bit starts FALSE, so the first scan cannot fire.
     st = _st()
-    assert "trigM40(CLK := xDI_X16);" in st
-    assert "M40 := trigM40.Q;" in st
-    assert "trigM40 : F_TRIG;" in st
-    assert "trigM40 : R_TRIG;" not in st
+    assert ("trigM40_Q := trigM40_M AND NOT (xDI_X16);\n"
+            "trigM40_M := xDI_X16;\n"
+            "M40 := trigM40_Q;") in st
+    assert "trigM40_M : BOOL;" in st
+    assert "F_TRIG" not in st
 
 
 def test_timer_in_word_context_reads_elapsed_value_not_q():

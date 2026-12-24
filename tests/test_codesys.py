@@ -65,7 +65,7 @@ def test_library_manifest_per_target():
     assert set(m["fb_types_used"]) == {"TON", "CTU", "R_TRIG"}
     blk = parse_melsec_il(sample("stack_blocks.il"), name="BLK")
     m2 = _proj([blk], target="abb_ac500_v3").libraries
-    assert {"TON", "CTU", "R_TRIG", "F_TRIG"} <= set(m2["fb_types_used"])
+    assert set(m2["fb_types_used"]) == {"TON", "CTU", "R_TRIG"}
     assert any(lib["name"] == "Standard" and lib["required"]
                for lib in m["libraries"])
 

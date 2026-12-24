@@ -271,7 +271,7 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
     wrapped as a body as-is (and will need manual declarations)."""
     validate_iec_identifier(pou_name, "pou_name")
     reject_safety_text(st_code, pou_name, project_name)
-    tgt = get_target(target, for_emit=True)
+    tgt = get_target(target, for_emit="plcopen")
     ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     parts = split_program(st_code)
     if parts is None:
