@@ -4,9 +4,16 @@ import logging
 from asyncio import to_thread
 from contextlib import asynccontextmanager
 
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
+
+try:  # MCP SDK 2.x renamed FastMCP to MCPServer.
+    from mcp.server.mcpserver import Context, MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+except ModuleNotFoundError as exc:
+    if exc.name != "mcp.server.mcpserver":
+        raise
+    from mcp.server.fastmcp import Context, FastMCP as MCPServer
+    from mcp.server.fastmcp.exceptions import ToolError
 
 from .gateway import ControllerInfo, Gateway, GatewayError, ReadRequest, ReadResult
 
@@ -29,8 +36,8 @@ async def branded_progress(ctx: Context, action: str):
         await report(2, "complete")
 
 
-def create_server(gateway: Gateway) -> FastMCP:
-    server = FastMCP("dummvinci-plc-gateway")
+def create_server(gateway: Gateway) -> MCPServer:
+    server = MCPServer("dummvinci-plc-gateway")
 
     @server.tool(annotations=ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False,

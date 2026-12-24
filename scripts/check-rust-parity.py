@@ -14,10 +14,15 @@ import time
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from plc_mcp.engineering import EngineeringError, Project, build_project
+from plc_mcp.engineering import RESERVED, Project, build_project
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "samples/engineering/pump_status.json"
+
+
+def wire(model):
+    """Read SDK results by protocol field name. MCP SDK 1.x and 2.x name the attributes differently."""
+    return model.model_dump(mode="json", by_alias=True)
 
 
 def compile_json(binary, path):
@@ -52,6 +57,7 @@ def check_cli(binary, project, artifacts):
             "#InspectPump := #PressureKpa >= DINT#-2147483648;",
             "#InspectPump := #PressureKpa <= DINT#2147483647;",
         ]
+        expressions.append("\x1f#InspectPump := #PressureKpa >= " + "0" * 5000 + "7;\x1f")
         for body in expressions:
             data = {**project, "body": body}
             case.write_text(json.dumps(data))
@@ -65,7 +71,13 @@ def check_cli(binary, project, artifacts):
             {**project, "body": "#InspectPump := #PressureKpa;"},
             {**project, "body": "#InspectPump := #PressureKpa <= DINT#2147483648;"},
             {**project, "name": "GuardDoor"},
-            {**project, "name": "FUNCTION"},
+            {**project, "schema_version": 1.0},
+            {**project, "schema_version": True},
+            {**project, "source": {"siemens": None}},
+            {**project, "tags": [list(tag.values()) for tag in project["tags"]]},
+            list(project.values()),
+            *({**project, "name": name} for name in (
+                *sorted(RESERVED), "Tank__Level", "Tank_", "ESTOP1", "ESTOPReset", "A2B_Switch")),
         ]
         invalid_alarm = copy.deepcopy(project)
         invalid_alarm["display"]["widgets"][0]["alarm_when"] = "false"
@@ -73,7 +85,7 @@ def check_cli(binary, project, artifacts):
         for rejected in cases:
             try:
                 build_project(Project.model_validate(rejected))
-            except EngineeringError:
+            except ValueError:
                 pass
             else:
                 raise AssertionError("Python unexpectedly accepted the case")
@@ -100,36 +112,36 @@ async def check_mcp(binary, project, artifacts):
             tools = (await session.list_tools()).tools
             assert len(tools) == 1
             tool = tools[0]
-            assert tool.name == "plc_build_engineering_project" and tool.annotations.readOnlyHint
-            assert "project" in tool.inputSchema["properties"]
+            assert tool.name == "plc_build_engineering_project" and wire(tool)["annotations"]["readOnlyHint"]
+            assert "project" in wire(tool)["inputSchema"]["properties"]
             progress = []
 
             async def collect(step, total, message):
                 progress.append((step, total, message))
 
-            full = await session.call_tool(tool.name, {"project": project}, progress_callback=collect)
-            assert not full.isError and full.structuredContent == artifacts
-            assert full.content[0].text.startswith("DummVinci™ | Generated:")
+            full = wire(await session.call_tool(tool.name, {"project": project}, progress_callback=collect))
+            assert not full["isError"] and full["structuredContent"] == artifacts
+            assert full["content"][0]["text"].startswith("DummVinci™ | Generated:")
             assert [step for step, _, _ in progress] == [1, 2]
             assert all(total == 2 and message.startswith("DummVinci™") for _, total, message in progress)
-            assert all("DummVinci™" in value for value in full.structuredContent.values())
-            lean = await session.call_tool(tool.name, {
+            assert all("DummVinci™" in value for value in full["structuredContent"].values())
+            lean = wire(await session.call_tool(tool.name, {
                 "project": project,
                 "options": {"targets": ["siemens"], "include_hmi": False},
-            })
-            assert not lean.isError and set(lean.structuredContent) == {"siemens.scl", "tags.csv"}
-            assert "FUNCTION_BLOCK" not in lean.content[0].text
-            text_result = await session.call_tool(tool.name, {
+            }))
+            assert not lean["isError"] and set(lean["structuredContent"]) == {"siemens.scl", "tags.csv"}
+            assert "FUNCTION_BLOCK" not in lean["content"][0]["text"]
+            text_result = wire(await session.call_tool(tool.name, {
                 "project": project, "text_artifacts": True,
-            })
-            assert json.loads(text_result.content[0].text) == artifacts
+            }))
+            assert json.loads(text_result["content"][0]["text"]) == artifacts
             progress.clear()
-            refused = await session.call_tool(tool.name, {
+            refused = wire(await session.call_tool(tool.name, {
                 "project": {**project, "body": "#InspectPump := #PressureLow;"},
-            }, progress_callback=collect)
+            }, progress_callback=collect))
             assert progress[-1][2] == "DummVinci™ | Engineering build failed"
-            assert refused.isError and refused.structuredContent["line"] == 1
-            assert refused.structuredContent["code"] == "read_before_assignment"
+            assert refused["isError"] and refused["structuredContent"]["line"] == 1
+            assert refused["structuredContent"]["code"] == "read_before_assignment"
 
 
 def benchmark(binary, count):

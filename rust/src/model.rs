@@ -1,12 +1,71 @@
 use regex::Regex;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::{fmt, sync::LazyLock};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer},
+};
+use std::{fmt, marker::PhantomData, sync::LazyLock};
 
 static IDENTIFIER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[A-Za-z][A-Za-z0-9_]{0,31}\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\A[A-Za-z](?:_?[A-Za-z0-9])*\z").unwrap());
 static ALIAS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z").unwrap());
+
+/// Reads a struct from a JSON object. The derived reader also accepts an array of field values.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+/// Read one struct strictly. Use this for the top-level project.
+pub fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Object::deserialize(deserializer).map(|item| item.0)
+}
+
+fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    let items = Vec::<Object<T>>::deserialize(deserializer)?;
+    Ok(items.into_iter().map(|item| item.0).collect())
+}
+
+fn optional_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<Object<T>>::deserialize(deserializer)?.map(|item| item.0))
+}
+
+/// Reads an enum from a JSON string. The derived reader also accepts `{"name": null}`.
+fn token<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(deserializer)?.into_deserializer())
+}
+
+fn optional_token<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|text| T::deserialize(text.into_deserializer()))
+        .transpose()
+}
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, JsonSchema, clap::ValueEnum,
@@ -67,10 +126,11 @@ impl fmt::Display for Role {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Tag {
-    #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9_]{0,31}$"))]
+    #[schemars(length(max = 32), regex(pattern = "^[A-Za-z](?:_?[A-Za-z0-9])*$"))]
     pub name: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "token")]
     pub kind: DataType,
+    #[serde(deserialize_with = "token")]
     pub role: Role,
 }
 
@@ -84,7 +144,7 @@ pub enum BooleanAlarm {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Widget {
-    #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9_]{0,31}$"))]
+    #[schemars(length(max = 32), regex(pattern = "^[A-Za-z](?:_?[A-Za-z0-9])*$"))]
     pub tag: String,
     #[schemars(regex(pattern = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"))]
     pub alias: String,
@@ -92,6 +152,7 @@ pub struct Widget {
     pub title: String,
     #[schemars(length(min = 1, max = 100))]
     pub unit: Option<String>,
+    #[serde(default, deserialize_with = "optional_token")]
     pub alarm_when: Option<BooleanAlarm>,
 }
 
@@ -103,6 +164,7 @@ pub struct Display {
     #[schemars(length(min = 1, max = 100))]
     pub title: String,
     #[schemars(length(min = 1, max = 32))]
+    #[serde(deserialize_with = "objects")]
     pub widgets: Vec<Widget>,
 }
 
@@ -117,15 +179,18 @@ pub enum Scope {
 pub struct Project {
     #[schemars(range(min = 1, max = 1))]
     pub schema_version: u8,
-    #[serde(rename = "scope")]
+    #[serde(rename = "scope", deserialize_with = "token")]
     pub _scope: Scope,
-    #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9_]{0,31}$"))]
+    #[schemars(length(max = 32), regex(pattern = "^[A-Za-z](?:_?[A-Za-z0-9])*$"))]
     pub name: String,
+    #[serde(deserialize_with = "token")]
     pub source: Vendor,
     #[schemars(length(min = 2, max = 256))]
+    #[serde(deserialize_with = "objects")]
     pub tags: Vec<Tag>,
     #[schemars(length(min = 1, max = 32768))]
     pub body: String,
+    #[serde(default, deserialize_with = "optional_object")]
     pub display: Option<Display>,
 }
 
@@ -175,6 +240,10 @@ fn require(condition: bool, message: &'static str) -> Result<(), BuildError> {
     }
 }
 
+fn valid_identifier(text: &str) -> bool {
+    text.len() <= 32 && IDENTIFIER.is_match(text)
+}
+
 fn valid_label(text: &str) -> bool {
     (1..=100).contains(&text.trim().chars().count())
 }
@@ -182,7 +251,7 @@ fn valid_label(text: &str) -> bool {
 impl Project {
     pub(crate) fn validate(&self) -> Result<(), BuildError> {
         require(self.schema_version == 1, "schema_version must be 1.")?;
-        require(IDENTIFIER.is_match(&self.name), "Invalid project name.")?;
+        require(valid_identifier(&self.name), "Invalid project name.")?;
         require(
             (2..=256).contains(&self.tags.len()),
             "A project must declare 2 to 256 tags.",
@@ -192,7 +261,7 @@ impl Project {
             "Body must contain 1 to 32768 characters.",
         )?;
         for tag in &self.tags {
-            require(IDENTIFIER.is_match(&tag.name), "Invalid tag name.")?;
+            require(valid_identifier(&tag.name), "Invalid tag name.")?;
         }
         if let Some(display) = &self.display {
             require(
@@ -205,7 +274,7 @@ impl Project {
                 "HMI requires 1 to 32 widgets.",
             )?;
             for widget in &display.widgets {
-                require(IDENTIFIER.is_match(&widget.tag), "Invalid HMI tag name.")?;
+                require(valid_identifier(&widget.tag), "Invalid HMI tag name.")?;
                 require(ALIAS.is_match(&widget.alias), "Invalid HMI tag alias.")?;
                 require(valid_label(&widget.title), "Invalid HMI widget title.")?;
                 require(

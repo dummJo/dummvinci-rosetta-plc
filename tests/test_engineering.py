@@ -5,6 +5,7 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from pydantic import ValidationError
 
 from plc_mcp.branding import DRAFT_HEADER, GENERATOR, TRADEMARK
 from plc_mcp.engineering import EngineeringError, Project, build_project
@@ -57,6 +58,72 @@ class EngineeringTests(unittest.TestCase):
                 build_project(self.project.model_copy(update={"body": body}))
         with self.assertRaisesRegex(EngineeringError, "H11"):
             build_project(self.project.model_copy(update={"name": "GuardDoor"}))
+
+    def test_h11_recognizes_embedded_safety_names(self):
+        for name in ("ESTOP1", "ESTOPReset", "M1estop", "WDT2", "LMIAlarm", "A2B_Switch",
+                     "EStopPB", "eStop", "Emergency_Stop", "SafetyRelay2", "MyESTop"):
+            with self.subTest(name=name), self.assertRaisesRegex(EngineeringError, "H11"):
+                build_project(self.project.model_copy(update={"name": name}))
+        for text in ("E\u2013STOP", "E  STOP", "E/STOP", "SAFE\x1cTORQUE", "EMG\u0301", "E\u017fTOP", "OVERHO\u0130ST",
+                     "EMERGENCY_STOP", "E_STOP", "EMERGENCYSTOP", "EmergencyStop", "LOAD_MOMENT", "GuardDoor", "Guard-Door", "watch_dog", "F_DI",
+                     "ENABLE_SWITCH", "ＥＭＧ stop", "非常停止", "過負荷", "ｲﾝﾀｰﾛｯｸ", "インターロック", "tombol darurat", "PENGAMAN_PINTU", "beban lebih motor"):
+            for field in ("title", "unit"):
+                project = self.project.model_dump()
+                project["display"]["widgets"][0][field] = text
+                with self.subTest(text=text, field=field), self.assertRaisesRegex(EngineeringError, "H11"):
+                    build_project(Project.model_validate(project))
+        for text in ("brake release", "limit switch", "SILO level", "reset", "conveyor run", "stop lamp"):
+            project = self.project.model_dump()
+            project["display"]["widgets"][0]["title"] = text
+            with self.subTest(text=text):
+                build_project(Project.model_validate(project))
+        for name in ("TestOperation", "RequestOpen", "StorageLevel", "Pump2Run"):
+            with self.subTest(name=name):
+                build_project(self.project.model_copy(update={"name": name}))
+
+    def test_identifiers_are_portable_to_every_target(self):
+        for name in ("Tank__Level", "Tank_", "A" * 33):
+            with self.subTest(name=name), self.assertRaises(ValidationError):
+                Project.model_validate({**self.project.model_dump(), "name": name})
+        for name in ("MAX", "Adr", "GOTO", "Region", "TP", "R_TRIG", "Div", "TIME_OF_DAY", "OK"):
+            with self.subTest(name=name), self.assertRaisesRegex(EngineeringError, "Reserved"):
+                build_project(self.project.model_copy(update={"name": name}))
+        for name in ("A" * 32, "Tank_1_Level"):
+            build_project(Project.model_validate({**self.project.model_dump(), "name": name}))
+
+    def test_schema_version_and_literals_are_strict(self):
+        for version in (True, 1.0, "1", 2):
+            with self.subTest(version=version), self.assertRaises(ValidationError):
+                Project.model_validate({**self.project.model_dump(), "schema_version": version})
+        for literal, error in (("9" * 5000, "signed DINT"), ("0" * 5000 + "7", None)):
+            project = self.project.model_copy(update={"body": f"#InspectPump := #PressureKpa < {literal};"})
+            if error:
+                with self.assertRaisesRegex(EngineeringError, error):
+                    build_project(project)
+            else:
+                self.assertIn("< 7;", build_project(project)["rockwell.st"])
+
+    def test_cli_refuses_ambiguous_or_unreadable_json(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from plc_mcp.engineering import main
+
+        sample = (ROOT / "samples/engineering/pump_status.json").read_bytes()
+        duplicate = sample.rstrip()[:-1] + b', "body": "#InspectPump := TRUE;"}'
+        with TemporaryDirectory() as temp:
+            spec, output = Path(temp) / "spec.json", Path(temp) / "output"
+            for data, message in ((duplicate, "Duplicate JSON key: body"), (b'\xff{}', "utf-8")):
+                spec.write_bytes(data)
+                stderr = StringIO()
+                with (self.subTest(message=message), redirect_stderr(stderr), self.assertRaises(SystemExit) as error,
+                      patch.object(sys, "argv", ["rosetta-engineering", str(spec), "--output", str(output)])):
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                self.assertFalse(output.exists())
 
     def test_hmi_requires_bound_bool_for_alarm(self):
         project = self.project.model_dump()
