@@ -7,8 +7,9 @@ name = "dummvinci-plc-gateway"
 version = "0.2.0"
 description = "Standalone read-only PLC gateway with REST, MCP and CLI"
 requires-python = ">=3.11"
-license = "MIT"
+license = "LicenseRef-DummVinci-Proprietary"
 license-files = ["LICENSE"]
+classifiers = ["Private :: Do Not Upload"]
 dependencies = [
     "asyncua>=1.1.8,<2",
     "fastapi>=0.115,<1",

@@ -125,6 +125,6 @@ firmware, and project revision during physical acceptance.
 [IEC programming guide](docs/IEC-PROGRAMMING.md) ·
 [Protocol evidence](docs/RND.md)
 
-The Gateway uses the [MIT license](LICENSE). Dependencies retain their
+The Gateway is proprietary, for internal use at PTTS ([license](LICENSE)). Dependencies retain their
 own licenses. Include the required notices if you redistribute bundled
 dependencies such as asyncua or the native Snap7 library.

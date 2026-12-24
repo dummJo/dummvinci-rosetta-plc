@@ -8,7 +8,7 @@
 [![Verify](https://github.com/dummJo/dummvinci-rosetta-plc/actions/workflows/verify.yml/badge.svg)](https://github.com/dummJo/dummvinci-rosetta-plc/actions/workflows/verify.yml)
 ![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-5C4230)
 ![Python 3.10 or later](https://img.shields.io/badge/python-3.10%2B-5C4230)
-[![MIT license](https://img.shields.io/badge/license-MIT-9C4325)](LICENSE)
+[![License: proprietary, internal use at PTTS](https://img.shields.io/badge/license-proprietary-9C4325)](LICENSE)
 
 *It reads the old controller's program with you and drafts it for the new one, without losing what it meant.*
 
@@ -268,3 +268,13 @@ uv run --project gateway --locked pytest -q gateway/tests
 ```
 
 [CLAUDE.md](CLAUDE.md) holds the rules for contributors and coding agents. Two matter most: never let the tool resolve a hazard silently, and never call something passing without the evidence beside it.
+
+## License
+
+Proprietary, not open source. Copyright (c) 2026 Adam Muhammad (dummJo).
+
+- **At PTTS** you may install, run and change Rosetta for company work, customer projects included.
+- **What it generates** may go to the customer. Rosetta itself may not.
+- **Everyone else** needs written permission first, although the repository can be read here.
+
+The [license](LICENSE) is the text that counts. Commits published earlier under MIT stay under MIT, and third-party parts keep their own terms ([notice](NOTICE)).

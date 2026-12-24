@@ -3,7 +3,8 @@ name = "rosetta-engineering-rs"
 version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
+license-file = "LICENSE"
+publish = false
 repository = "https://github.com/dummJo/dummvinci-rosetta-plc"
 description = "Offline PLC engineering compiler and MCP server for Rosetta"
 include = [
@@ -11,6 +12,7 @@ include = [
     "/src/plc_mcp/analysis/safety_patterns.json",
     "/README.md",
     "/LICENSE",
+    "/NOTICE",
     "/docs/RUST-ENGINEERING.md",
     "/samples/engineering/pump_status.json",
 ]

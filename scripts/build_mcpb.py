@@ -44,7 +44,7 @@ def manifest() -> dict:
         "author": {"name": "DummVinci"},
         "repository": {"type": "git", "url":
                        f"https://github.com/dummJo/{NAME}.git"},
-        "license": "MIT",
+        "license": "LicenseRef-DummVinci-Proprietary",
         "keywords": ["plc", "iec-61131-3", "melsec", "codesys", "plcopen",
                      "tia-portal", "scl"],
         "server": {
