@@ -62,10 +62,10 @@ def test_library_manifest_per_target():
     assert "Standard" in req("codesys_v35")
     assert "Tc2_Standard" in req("beckhoff_twincat3")
     m = _proj(target="abb_ac500_v3").libraries
-    assert set(m["fb_types_used"]) == {"TON", "CTU", "R_TRIG"}
+    assert set(m["fb_types_used"]) == {"TON", "R_TRIG"}
     blk = parse_melsec_il(sample("stack_blocks.il"), name="BLK")
     m2 = _proj([blk], target="abb_ac500_v3").libraries
-    assert set(m2["fb_types_used"]) == {"TON", "CTU", "R_TRIG"}
+    assert set(m2["fb_types_used"]) == {"TON", "R_TRIG"}
     assert any(lib["name"] == "Standard" and lib["required"]
                for lib in m["libraries"])
 
@@ -79,7 +79,7 @@ def test_project_gvl_architecture():
     names = {g: {v.name for v in gvls[g].vars} for g in gvls}
     assert "xDI_X87" in names["GVL_IO"] and "xDO_Y0C1" in names["GVL_IO"]
     assert "L1000" in names["GVL_RETAIN"] and "R5119" in names["GVL_RETAIN"]
-    assert {"M500", "tT40", "cC10", "bInitFirstScan"} <= names["GVL_MEM"]
+    assert {"M500", "tT40", "cC10_CV", "bInitFirstScan"} <= names["GVL_MEM"]
     assert gvls["GVL_RETAIN"].retain_kw == "RETAIN"
     assert all(g.qualified_only for g in pr.gvls)
     st = pr.st_files()
@@ -131,8 +131,10 @@ def test_plcopen_project_xsd_valid_for_every_target():
     schema = etree.XMLSchema(etree.parse(str(XSD_PATH)))
     progs = [_gold(), parse_melsec_il(sample("stack_blocks.il"), name="BLK")]
     for t in CODESYS_FAMILY + ("generic_plcopen",):
-        for seg in (0, 3):
-            xml = _proj(progs, target=t, max_networks_per_pou=seg).plcopen_xml()
+        family = t != "generic_plcopen"     # else: one program, one POU
+        for seg in (0, 3) if family else (0,):
+            xml = _proj(progs if family else progs[:1], target=t,
+                        max_networks_per_pou=seg).plcopen_xml()
             # TC6 v2.00 and v2.01 share this subset; validate against the
             # official v2.01 schema with the namespace aligned.
             doc = etree.fromstring(xml.replace("tc6_0200", "tc6_0201")
@@ -237,8 +239,10 @@ def test_blark_parses_every_project_file():
     progs = [_gold(), parse_melsec_il(sample("stack_blocks.il"), name="BLK")]
     seen = set()      # targets share most files; parse each code text once
     for t in CODESYS_FAMILY + ("generic_plcopen",):
-        for name, text in _proj(progs, target=t,
-                                max_networks_per_pou=3).st_files().items():
+        one = t == "generic_plcopen"
+        for name, text in _proj(
+                progs[:1] if one else progs, target=t,
+                max_networks_per_pou=0 if one else 3).st_files().items():
             code = _strip_comments(text)[0]
             if code in seen:
                 continue

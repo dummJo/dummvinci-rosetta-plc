@@ -4,18 +4,32 @@ The MELSEC instruction list is a stack machine. Each network is walked in
 order: contacts build the current logic result (LD/AND/OR/ANB/ORB, MPS/MRD/
 MPP restore a stored branch point), and every output instruction is rendered
 with the result *at its own position* — so outputs in series and multi-output
-MPS rungs keep their individual conditions.
+MPS rungs keep their individual conditions. The PLC keeps that result in a
+register. The draft keeps it as an expression, and stores it in a local BOOL
+(xS<step>) before an output that changes one of the devices it reads.
 
     OUT M10        ->  M10 := <expr>;
     OUT T40 K70    ->  tT40(IN := <expr>, PT := T#7000ms);   (TON instance)
     OUT T42 D4     ->  tT42(IN := <expr>,
                             PT := DINT_TO_TIME(INT_TO_DINT(D4) * 100));
-    OUT C10 D279   ->  cC10(CU := <expr>, RESET := FALSE, PV := ...);
-    RST T40 / C10  ->  tT40(IN := FALSE) / cC10(RESET := TRUE)
+    OUT C10 D279   ->  IF <expr> AND NOT cC10_CU AND NOT cC10_Q THEN
+                           cC10_CV := cC10_CV + 1; cC10_Q := cC10_CV >= D279;
+                       END_IF;
+                       cC10_CU := <expr>;
+    RST T40 / C10  ->  tT40(IN := FALSE) / cC10_CV := 0; cC10_Q := FALSE; ...
     SET/RST L1000  ->  IF <expr> THEN L1000 := TRUE/FALSE; END_IF;
     LDP/ANDP X0    ->  rtS<step>(CLK := xDI_X0);  ... rtS<step>.Q
     PLS/PLF M119   ->  trigM119(CLK := <expr>); M119 := trigM119.Q;
     MOV T40 D80    ->  D80 := DINT_TO_INT(TIME_TO_DINT(tT40.ET) / 100);
+
+Counters are not CTU instances. A MELSEC counter stops at its preset and
+keeps its contact until RST, also when the preset register changes; CTU goes
+on counting and compares again in every scan, and its reset input is called R
+or RESET depending on the library.
+
+Whatever has no translation becomes a name nobody declares: UNMAPPED_<device>
+inside an expression, UNTRANSLATED_S<step> := TRUE as a statement. The IDE
+reports it as an error, so a gap cannot pass as finished code.
 
 Output is a DRAFT: every semantic hazard found by flag_semantics is injected
 as a (* TODO [Hx] ... *) comment at the exact location. The emitter never
@@ -34,9 +48,11 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from ..branding import GENERATOR
-from ..analysis.semantics import DISCLAIMER, require_emittable
+from ..analysis.semantics import (DISCLAIMER, reject_safety_text,
+                                  require_emittable)
 from ..ir import (Program, Rung, Instruction, Device, Op, DeviceClass,
-                  CMP_OPS, is_pulse_form, is_wide_compare, next_word,
+                  CMP_OPS, implied_words, is_pulse_form,
+                  is_wide_compare, next_word,
                   source_mnemonic, validate_iec_identifier)
 from ..targets import Target, get_target
 
@@ -50,6 +66,7 @@ _ORS = {Op.OR, Op.ORI, Op.ORP, Op.ORF}
 _NEGATED = {Op.LDI, Op.ANI, Op.ORI}
 _CONTACTS = _LOADS | _ANDS | _ORS
 _ADD_SUB = {Op.ADD, Op.SUB, Op.DADD, Op.DSUB}
+_LOGIC = _CONTACTS | CMP_OPS | {Op.ANB, Op.ORB, Op.MPS, Op.MRD, Op.MPP}
 _INCDEC = {Op.INC, Op.DEC, Op.INCP, Op.DECP}
 _PAIR_OPS = {Op.DMOV, Op.DADD, Op.DSUB, Op.MUL, Op.DIV, Op.DDIV}
 
@@ -98,6 +115,16 @@ def sorted_decls(decls) -> list[VarDecl]:
     return sorted(decls, key=_natural_key)
 
 
+def _written(ins: Instruction) -> frozenset:
+    """Devices an output instruction changes."""
+    if ins.op in (Op.OUT, Op.SET, Op.RST, Op.PLS, Op.PLF) or \
+            ins.op in _INCDEC:
+        named = ins.operands[:1]
+    else:
+        named = ins.operands[-1:]
+    return frozenset(d.raw for d in named + implied_words(ins)[1])
+
+
 class Translator:
     """Turns IR networks into ST statements and collects declarations.
 
@@ -124,7 +151,18 @@ class Translator:
         self._pulse_count = Counter(
             i.operands[0].raw for i in prog.all_instructions()
             if i.op in (Op.PLS, Op.PLF) and i.operands)
+        # Names for per-instruction state. Step numbers can repeat in
+        # joined listings, so the second one gets a suffix.
+        seen: Counter = Counter()
+        self._tags: dict[int, str] = {}
+        for i in prog.all_instructions():
+            seen[i.step] += 1
+            n = seen[i.step]
+            self._tags[id(i)] = f"{i.step}_{n}" if n > 1 else str(i.step)
         self.first_scan_ref()   # always declared, always driven
+
+    def _tag(self, ins: Instruction) -> str:
+        return self._tags.get(id(ins), str(ins.step))
 
     # ---------------------------------------------------------- naming
     def begin_pou(self) -> None:
@@ -203,7 +241,9 @@ class Translator:
 
     @staticmethod
     def unmapped(d: Device, use: str = "") -> str:
-        return f"(*UNMAPPED {d.raw}{' ' + use if use else ''}*)"
+        """An undeclared name, so the compiler stops here. A comment alone
+        would leave `:= + D1`, which is valid."""
+        return "UNMAPPED_" + sanitize_ident(f"{d.raw} {use}")
 
     def _acc(self, d: Device) -> str:
         name = f"iAcc{d.raw}"
@@ -256,6 +296,8 @@ class Translator:
         if c == DeviceClass.FILE:
             return self._ref(d, "retain", "INT")
         if c == DeviceClass.TIMER:
+            if not self.t.time_casts_in_ms:
+                return self.unmapped(d, "current value")
             # MELSEC timer current value, in timer-base units
             return (f"DINT_TO_INT(TIME_TO_DINT({self._fb(d, 'TON')}.ET) / "
                     f"{self.base})")
@@ -265,21 +307,36 @@ class Translator:
             return self._acc(d)
         return self.unmapped(d, "as word")
 
-    # Counter access, overridden where the target counts without a CTU
+    # OUT C counts OFF->ON changes of the counter coil, freezes at the
+    # preset and keeps contact and value until RST C, which clears the coil
+    # as well (MELSEC-Q/L Programming Manual (Common Instruction),
+    # SH(NA)-080809ENG, OUT C and RST; read through a search index).
+    # [VERIFY] page, and for A CPUs that RST clears the coil.
+    def _counter_var(self, d: Device, part: str, iec_type: str) -> str:
+        what = {"Q": "contact", "CV": "current value", "CU": "coil"}[part]
+        name = f"{self._base_name(d)}_{part}"
+        sym = self.prog.symbols.get(d.raw, "")
+        self._declare(name, iec_type, "mem", legacy=d.raw,
+                      comment=f"{d.raw} {what} {sym}".strip())
+        return self._q(name, "mem")
+
     def counter_contact(self, d: Device) -> str:
-        return f"{self._fb(d, 'CTU')}.Q"
+        return self._counter_var(d, "Q", "BOOL")
 
     def counter_value(self, d: Device) -> str:
-        cv = f"{self._fb(d, 'CTU')}.CV"
-        return f"WORD_TO_INT({cv})" if self.t.ctu_pv_type == "WORD" else cv
+        return self._counter_var(d, "CV", "INT")
 
-    def counter_call(self, d: Device, cond: str, pv: str, step: int
-                     ) -> list[str]:
-        return [f"{self._fb(d, 'CTU')}(CU := {cond}, RESET := FALSE, "
-                f"PV := {pv});"]
+    def counter_call(self, d: Device, cond: str, pv: str) -> list[str]:
+        cv, q = self.counter_value(d), self.counter_contact(d)
+        coil = self._counter_var(d, "CU", "BOOL")
+        return [f"IF {cond} AND NOT {coil} AND NOT {q} THEN "
+                f"{cv} := {cv} + 1; {q} := ({cv} >= {pv}); END_IF;",
+                f"{coil} := {cond};"]
 
     def counter_reset(self, d: Device) -> str:
-        return f"{self._fb(d, 'CTU')}(RESET := TRUE);"
+        return (f"{self.counter_value(d)} := 0; "
+                f"{self.counter_contact(d)} := FALSE; "
+                f"{self._counter_var(d, 'CU', 'BOOL')} := FALSE;")
 
     def _shift(self, fn: str, value: str) -> str:
         return f"{fn}({value}, 16)"
@@ -340,6 +397,9 @@ class Translator:
             return f"T#{preset.number * self.base}ms"
         if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE) \
                 and not preset.indexed:
+            if not self.t.time_casts_in_ms:
+                return (f"T#{self.base}ms * "
+                        f"INT_TO_DINT({self.word(preset)})")
             return (f"DINT_TO_TIME(INT_TO_DINT({self.word(preset)}) * "
                     f"{self.base})")
         return self.unmapped(preset, "timer preset")
@@ -351,94 +411,128 @@ class Translator:
             return f"16#{preset.number:X}"
         if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE) \
                 and not preset.indexed:
-            reg = self.word(preset)
-            return f"INT_TO_WORD({reg})" if self.t.ctu_pv_type == "WORD" \
-                else reg
+            return self.word(preset)
         return self.unmapped(preset, "counter preset")
 
     # ---------------------------------------------------------- networks
+    def _hole(self, ins: Instruction, why: str) -> str:
+        """Statement the compiler rejects, in place of an instruction."""
+        return (f"UNTRANSLATED_S{self._tag(ins)} := TRUE;  (* step "
+                f"{ins.step} {neutralize_comment(ins.raw or ins.op.value)}: "
+                f"{why} *)")
+
     def translate_rung(self, rung: Rung) -> list[str]:
-        stack: list[str] = []
-        mps: list[str] = []
+        """A logic result is (expression, devices it reads)."""
+        stack: list[tuple[str, frozenset]] = []
+        mps: list[tuple[str, frozenset]] = []
         lines: list[str] = []
         had_action = False
+        always = ("TRUE", frozenset())
+        actions = [n for n, i in enumerate(rung.instructions)
+                   if i.op not in _LOGIC and i.op is not Op.NOP]
+        last_action = actions[-1] if actions else -1
 
         # The gate has already refused networks without one condition, so an
         # empty stack here only belongs to END/MCR.
-        def cur() -> str:
-            return stack[-1] if stack else "TRUE"
+        def join(word: str, new: tuple[str, frozenset]) -> None:
+            if stack:
+                old = stack.pop()
+                new = (f"({old[0]} {word} {new[0]})", old[1] | new[1])
+            stack.append(new)
 
-        def untranslated(ins: Instruction, why: str) -> None:
-            lines.append(f"(* UNTRANSLATED: step {ins.step} "
-                         f"{neutralize_comment(ins.raw or ins.op.value)}"
-                         f" - {why} *)")
+        def latch(ins: Instruction, reads: frozenset) -> None:
+            """Store every pending result that reads one of these."""
+            stored: dict[str, tuple[str, frozenset]] = {}
+            for results in (stack[-1:], mps):
+                for n, (e, deps) in enumerate(results):
+                    if not deps & reads:
+                        continue
+                    if e not in stored:
+                        name = f"xS{self._tag(ins)}" + (
+                            f"_{len(stored) + 1}" if stored else "")
+                        name = self._local(
+                            name, "BOOL",
+                            f"logic result at step {ins.step}")
+                        lines.append(f"{name} := {e};")
+                        stored[e] = (name, frozenset())
+                    if results is mps:
+                        mps[n] = stored[e]
+                    else:
+                        stack[-1] = stored[e]
 
-        for ins in rung.instructions:
+        for n, ins in enumerate(rung.instructions):
             op, ops = ins.op, ins.operands
             if op in _CONTACTS:
                 if not ops:
-                    untranslated(ins, "contact without operand")
+                    lines.append(self._hole(ins, "contact without operand"))
                     continue
                 d = ops[0]
+                reads = frozenset({d.raw})
                 if op in _EDGE_RISE or op in _EDGE_FALL:
                     rise = op in _EDGE_RISE
                     run, e = self._edge(
-                        f"{'rt' if rise else 'ft'}S{ins.step}", self.bit(d),
-                        rise, f"{op.value} {d.raw} edge (step {ins.step})")
+                        f"{'rt' if rise else 'ft'}S{self._tag(ins)}",
+                        self.bit(d), rise,
+                        f"{op.value} {d.raw} edge (step {ins.step})")
                     lines.extend(run)
+                    reads = frozenset()        # the edge is stored already
                 else:
                     e = self.bit(d)
                     if op in _NEGATED:
                         e = e[4:] if e.startswith("NOT ") else f"NOT {e}"
                 if op in _LOADS:
-                    stack.append(e)
-                elif op in _ANDS:
-                    stack.append(f"({stack.pop()} AND {e})" if stack else e)
+                    stack.append((e, reads))
                 else:
-                    stack.append(f"({stack.pop()} OR {e})" if stack else e)
+                    join("AND" if op in _ANDS else "OR", (e, reads))
             elif op in CMP_OPS:
                 if len(ops) < 2:
-                    untranslated(ins, "compare needs two operands")
+                    lines.append(self._hole(ins, "compare needs two "
+                                                 "operands"))
                     continue
                 val = self._dint_pair if is_wide_compare(ins) else self.word
                 e = f"({val(ops[0])} {_CMP_SYM[op]} {val(ops[1])})"
+                reads = frozenset(
+                    d.raw for d in ops + implied_words(ins)[0])
                 form = source_mnemonic(ins)
-                if form.startswith("AND") and stack:
-                    stack.append(f"({stack.pop()} AND {e})")
-                elif form.startswith("OR") and stack:
-                    stack.append(f"({stack.pop()} OR {e})")
+                if form.startswith("AND"):
+                    join("AND", (e, reads))
+                elif form.startswith("OR"):
+                    join("OR", (e, reads))
                 else:
-                    stack.append(e)
+                    stack.append((e, reads))
             elif op in (Op.ANB, Op.ORB):
                 if len(stack) < 2:
-                    untranslated(ins, f"block stack depth {len(stack)}")
+                    lines.append(self._hole(
+                        ins, f"block stack depth {len(stack)}"))
                     continue
-                b, a = stack.pop(), stack.pop()
-                stack.append(f"({a} {'AND' if op is Op.ANB else 'OR'} {b})")
+                join("AND" if op is Op.ANB else "OR", stack.pop())
             elif op is Op.MPS:
-                mps.append(cur())
+                mps.append(stack[-1] if stack else always)
             elif op in (Op.MRD, Op.MPP):
                 if not mps:
-                    untranslated(ins, "no MPS branch point stored")
+                    lines.append(self._hole(ins, "no MPS branch point "
+                                                 "stored"))
                     continue
-                v = mps[-1] if op is Op.MRD else mps.pop()
-                if stack:
-                    stack[-1] = v
-                else:
-                    stack.append(v)
+                stack[-1:] = [mps[-1] if op is Op.MRD else mps.pop()]
             elif op is Op.NOP:
                 continue
             else:
                 had_action = True
-                lines.extend(self.action(ins, cur()))
+                writes = _written(ins)
+                own = op is Op.OUT and ops and \
+                    ops[0].dclass is DeviceClass.COUNTER
+                if n != last_action or own:
+                    latch(ins, writes)
+                lines.extend(self.action(
+                    ins, stack[-1][0] if stack else "TRUE"))
                 if op is Op.UNKNOWN and stack:
                     # It may have changed the logic result (INV, MEP ...).
-                    # Leave a hole the compiler rejects, never a guess.
-                    stack[-1] = (f"(*UNMAPPED condition after step "
-                                 f"{ins.step}*)")
+                    stack[-1] = (f"UNMAPPED_condition_after_S"
+                                 f"{self._tag(ins)}", frozenset())
         if not had_action:
             lines.append(f"(* condition-only network: "
-                         f"{neutralize_comment(cur())} *)")
+                         f"{neutralize_comment(stack[-1][0] if stack else '')}"
+                         f" *)")
         return lines
 
     def action(self, a: Instruction, cond: str) -> list[str]:
@@ -449,7 +543,7 @@ class Translator:
         if is_pulse_form(a) and a.op not in (Op.BMOV, Op.FMOV, Op.TO,
                                              Op.FROM):
             before, cond = self._edge(
-                f"rtS{a.step}", cond, True,
+                f"rtS{self._tag(a)}", cond, True,
                 f"{source_mnemonic(a)} pulse execution (step {a.step})")
 
         def guarded(stmt: str) -> str:
@@ -458,14 +552,16 @@ class Translator:
             return f"IF {cond} THEN {stmt} END_IF;{symc}"
 
         def untranslated(why: str) -> list[str]:
-            return [f"(* UNTRANSLATED: step {a.step} "
-                    f"{neutralize_comment(a.raw or a.op.value)} - {why} *)"]
+            return [self._hole(a, why)]
 
         d0 = ops[0] if ops else None
+        if d0 is not None and d0.indexed and \
+                d0.dclass in (DeviceClass.TIMER, DeviceClass.COUNTER):
+            return untranslated("index-modified timer or counter")
         if a.op is Op.OUT and d0 is not None:
             if d0.dclass == DeviceClass.COUNTER:
                 pv = self._counter_pv(ops[1]) if len(ops) > 1 else "0"
-                *first, last = self.counter_call(d0, cond, pv, a.step)
+                *first, last = self.counter_call(d0, cond, pv)
                 return [*first, f"{last}{symc}"]
             if d0.dclass == DeviceClass.TIMER:
                 pt = self._timer_pt(ops[1]) if len(ops) > 1 else "T#0ms"
@@ -493,7 +589,7 @@ class Translator:
             if not tgt:
                 return untranslated("pulse to a non-bit device")
             name = f"trig{d0.raw}" if self._pulse_count[d0.raw] <= 1 \
-                else f"trig{d0.raw}_S{a.step}"
+                else f"trig{d0.raw}_S{self._tag(a)}"
             run, pulse = self._edge(name, cond, a.op is Op.PLS,
                                     f"{a.op.value} {d0.raw} (step {a.step})")
             return run + [f"{tgt} := {pulse};{symc}"]
@@ -525,23 +621,24 @@ class Translator:
                 return untranslated("destination has no direct ST target")
             return before + [guarded(f"{dst} := {rhs};")]
         if a.op in (Op.BMOV, Op.FMOV):
-            args = " ".join(o.raw for o in ops)
-            return [f"(* TODO block op {a.op.value} {args} - rewrite as array "
-                    f"copy/fill under IF {neutralize_comment(cond)} *)"]
+            return untranslated("[H10] rewrite as array copy or fill under "
+                                f"IF {neutralize_comment(cond)}")
         if a.op in (Op.TO, Op.FROM):
-            args = " ".join(o.raw for o in ops)
-            return [f"(* TODO [H6] {a.op.value} {args} - legacy module "
-                    f"buffer, redesign on new fieldbus *)"]
+            return untranslated("[H6] legacy module buffer, redesign on the "
+                                "new fieldbus")
         if a.op is Op.MC:
             ctl = ops[1].raw if len(ops) > 1 else "?"
-            return [f"(* TODO [H4] MC zone start, control {ctl}: wrap "
-                    f"following networks in IF {ctl} THEN ... ELSE explicit "
-                    f"output resets END_IF *)"]
+            return untranslated(
+                f"[H4] MC zone start, control {ctl}. Wrap the following "
+                f"networks in IF {ctl} THEN ... ELSE explicit output resets "
+                "END_IF")
         if a.op is Op.MCR:
             return ["(* TODO [H4] MCR - zone end *)"]
         if a.op is Op.CJ:
-            return [f"(* TODO [H7] CJ {ops[0].raw if ops else ''} - "
-                    f"restructure as conditional POU call *)"]
+            return untranslated("[H7] conditional jump, restructure as "
+                                "conditional POU call")
+        if a.op in (Op.CALL, Op.RET):
+            return untranslated("[H7] subroutine, convert to its own POU")
         if a.op is Op.END:
             return ["(* END of source program *)"]
         return untranslated("no translation rule")
@@ -550,10 +647,11 @@ class Translator:
         """32-bit results. Operands are read into a DINT first, because the
         destination pair may overlap a source."""
         op, ops = a.op, a.operands
-        name = f"diS{a.step}"
+        name = f"diS{self._tag(a)}"
         wide = op not in (Op.MUL, Op.DIV)
-        words = [d for d in (ops if wide else ops[-1:])
+        words = [d for d in (ops[:-1] if wide else [])
                  if d.dclass not in (DeviceClass.CONST, DeviceClass.HCONST)]
+        words.append(ops[-1])
         if any(next_word(d) is None for d in words):
             return None
         val = self._dint_pair if wide else self._dint
@@ -585,7 +683,8 @@ class Translator:
 
 # ---------------------------------------------------------------- headers
 
-PROGRAM_CODES = ("H11-COVERAGE-UNKNOWN", "H9-SYMBOL-CONFLICT")
+PROGRAM_CODES = ("H11-COVERAGE-UNKNOWN", "H11-DESCRIBED-NOT-USED",
+                 "H9-SYMBOL-CONFLICT", "H9-SYMBOL-ROWS")
 
 
 def flags_by_step(flags: dict | None) -> dict[int, list[dict]]:
@@ -616,13 +715,11 @@ def draft_header(title: str, prog: Program, target: Target,
                     for code, n in sorted(general.items()))
     if target.code_format == "scl":
         language = "Siemens SCL"
-        counters = ("counters are edge-and-count logic on INT, not CTU; "
-                    "check that the first-scan flag re-arms on STOP->RUN")
+        first_scan = "check that the first-scan flag re-arms on STOP->RUN"
     else:
         language = "IEC 61131-3 ST"
-        counters = (f"CTU preset/value type {target.ctu_pv_type}; "
-                    "first-scan flag re-arms on reset/power-up, not on "
-                    "STOP->RUN")
+        first_scan = ("first-scan flag re-arms on reset/power-up, not on "
+                      "STOP->RUN")
     return (
         "(* =============================================================\n"
         f"   {title} - DRAFT auto-conversion, {prog.source_dialect} -> "
@@ -636,7 +733,9 @@ def draft_header(title: str, prog: Program, target: Target,
         " timer ranges not modelled)\n"
         "   - retentive devices are L and R only (latch ranges configured"
         " for M/D/T/C are not modelled)\n"
-        f"   - {counters}\n"
+        "   - counters stop at the preset; RST also clears the counter"
+        " coil (documented for Q CPUs)\n"
+        f"   - {first_scan}\n"
         "   - rising edges and pulse instructions fire in the first scan if"
         " their condition is already TRUE; falling edges do not\n"
         + notes +
@@ -700,5 +799,7 @@ def emit_st(prog: Program, flags: dict | None = None,
         + var_block("VAR", plain, fb_namespace=tgt.fb_namespace)
         + var_block(f"VAR {tgt.retain_keyword}", of("retain"))
     )
-    return (draft_header(pou_name, prog, tgt, timer_base_ms, flags)
+    text = (draft_header(pou_name, prog, tgt, timer_base_ms, flags)
             + decl_txt + "\n" + "\n".join(body) + "\nEND_PROGRAM\n")
+    reject_safety_text(text)
+    return text

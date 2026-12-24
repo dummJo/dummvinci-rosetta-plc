@@ -10,7 +10,7 @@ STEP 7 V20/V21.1 information system):
     "Basics of using external source files" lists no UTF-8 without BOM; the
     Openness manuals V15 and V16 support ASCII only
   - comments start with "//": V21.1 help, rules for external source files.
-    Only an (*UNMAPPED ...*) hole inside a statement stays as it is
+    Only the accumulator note inside a statement stays as it is
   - only RETAIN and DB_SPECIFIC exist as section attributes, and single-tag
     retentivity needs optimized access: TIA help, "Declaration sections"
   - on-delay timers are TON_TIME multi-instances: TIA help, "TON: Generate
@@ -19,10 +19,11 @@ STEP 7 V20/V21.1 information system):
     version changed the whole program to it (V15 readme, p. 47)
   - edges are stored bits, not R_TRIG/F_TRIG, which an S7-1200 only has from
     firmware V4.0 (S7-1200 Easy Book, 03/2014)
-  - counters are plain edge-and-count logic, not CTU_INT. TIA help, "CTU:
-    Count up" says to use a counter at a single point of the program (MELSEC
-    counts and resets in different networks) and makes an optimized
-    multi-instance retentive (a non-latched MELSEC C is not)
+  - counters are plain edge-and-count logic as on the other targets, not
+    CTU_INT. TIA help, "CTU: Count up" also says to use a counter at a single
+    point of the program (MELSEC counts and resets in different networks) and
+    makes an optimized multi-instance retentive (a non-latched MELSEC C is
+    not)
   - SHL/SHR with named IN/N parameters: TIA help, "SHL: Shift left"
   - local names carry '#' and a type prefix, because M100, D10 or A0 are
     address identifiers: TIA help, "Keywords and reserved identifiers"
@@ -35,7 +36,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from ..analysis.semantics import require_emittable
+from ..analysis.semantics import reject_safety_text, require_emittable
 from ..ir import Device, DeviceClass, Program, validate_iec_identifier
 from ..targets import TIA_UNICODE_FROM, TIA_VERSIONS, Target, get_target
 from .st import (FIRST_SCAN, Translator, VarDecl, draft_header,
@@ -73,34 +74,6 @@ class SclTranslator(Translator):
 
     def _shift(self, fn: str, value: str) -> str:
         return f"{fn}(IN := {value}, N := 16)"
-
-    # ------------------------------------------------- counters without CTU
-    def _counter_var(self, d: Device, prefix: str, iec_type: str) -> str:
-        name = prefix + self._base_name(d)
-        what = {"x": "contact", "i": "current value"}[prefix]
-        sym = self.prog.symbols.get(d.raw, "")
-        self._declare(name, iec_type, "mem",
-                      comment=f"{d.raw} {what} {sym}".strip())
-        return self._q(name, "mem")
-
-    def counter_contact(self, d: Device) -> str:
-        return self._counter_var(d, "x", "BOOL")
-
-    def counter_value(self, d: Device) -> str:
-        return self._counter_var(d, "i", "INT")
-
-    def counter_call(self, d: Device, cond: str, pv: str, step: int
-                     ) -> list[str]:
-        run, edge = self._edge(f"rtS{step}", cond, True,
-                               f"{d.raw} count edge (step {step})")
-        cv, q = self.counter_value(d), self.counter_contact(d)
-        return run + [
-            f"IF {edge} AND ({cv} < 32767) THEN {cv} := {cv} + 1; END_IF;",
-            f"{q} := ({cv} >= {pv});"]
-
-    def counter_reset(self, d: Device) -> str:
-        return (f"{self.counter_value(d)} := 0; "
-                f"{self.counter_contact(d)} := FALSE;")
 
 
 def _decl(v: VarDecl) -> str:
@@ -179,4 +152,5 @@ def translate_scl(prog: Program, fb_name: str, naming: str,
         "END_FUNCTION_BLOCK", ""])
     # "(/*" would open a TIA multilingual comment
     text = _line_comments(text.translate(_PLAIN).replace("(/*", "(/ *"))
+    reject_safety_text(text)
     return text, of("input", "output")

@@ -55,10 +55,50 @@ _SYSTEM_RANGE = range(9000, 9256)
 
 _HEX_CLASSES = (DeviceClass.INPUT, DeviceClass.OUTPUT)
 
+# Device letters this tool can place on a number line, for range checks.
+# Hexadecimal ones: X, Y, B, W, SB, SW, DX, DY (QCPU User's Manual,
+# SH(NA)-080483ENG, device list). [VERIFY] page.
+_ADDRESS = re.compile(r"(SM|SD|SB|SW|ZR|DX|DY|[A-Z])([0-9A-F]+)")
+_HEX_LETTERS = {"X", "Y", "B", "W", "SB", "SW", "DX", "DY"}
+_DIGITS = re.compile(r"K([1-8])((?:SM|SB|[A-Z])[0-9A-F]+)")
+
+
+def _hex_digits(number: int) -> str:
+    """GX puts a 0 before a leading letter: Y0C1, not YC1."""
+    text = f"{number:X}"
+    return text if text[0].isdigit() else "0" + text
+
+
+def strip_zeros(name: str) -> str:
+    """X001 and M010 are the devices X1 and M10."""
+    m = re.match(r"(K[1-8])?(SM|SD|SB|SW|ZR|DX|DY|[A-Z])0+(?=[0-9A-F])", name)
+    if not m:
+        return name
+    rest = name[m.end():]
+    return name[:m.end(2)] + ("" if rest[0].isdigit() else "0") + rest
+
+
+def device_key(name: str) -> str:
+    """The spelling Device.parse uses, for names from comment lists."""
+    return Device.parse(name).raw
+
+
+def address(name: str) -> Optional[tuple[str, int]]:
+    """("D", 10) for "D10"; None when the text is not a plain address."""
+    m = _ADDRESS.fullmatch(name)
+    if not m:
+        return None
+    letters, digits = m.groups()
+    try:
+        return letters, int(digits, 16 if letters in _HEX_LETTERS else 10)
+    except ValueError:
+        return None
+
 
 @dataclass
 class Device:
-    raw: str                     # e.g. "M9036", "X8B", "T40", "K10", "R0V"
+    raw: str                     # "M9036", "X8B", "K10", "R0V"; the name
+                                 # as GX writes it: M010 -> M10, XC1 -> X0C1
     dclass: DeviceClass
     number: Optional[int] = None # numeric part where applicable (hex for X/Y)
     indexed: bool = False        # trailing V/Z index modifier (R0V, D10Z)
@@ -74,11 +114,12 @@ class Device:
         """Never raises: anything malformed comes back as UNKNOWN with the
         raw text kept, and flag_semantics reports it."""
         token = token.strip().upper()
-        unknown = cls(raw=token, dclass=DeviceClass.UNKNOWN)
+        unknown = cls(raw=strip_zeros(token), dclass=DeviceClass.UNKNOWN)
         const = cls._DEC_CONST.match(token)
         if const:
-            return cls(raw=token, dclass=DeviceClass.CONST,
-                       number=int(const.group(1)))
+            value = int(const.group(1))
+            return cls(raw=f"K{value}", dclass=DeviceClass.CONST,
+                       number=value)
         m = cls._RX.match(token)
         if not m:
             return unknown
@@ -87,18 +128,21 @@ class Device:
             return unknown
         if prefix == "H":
             return unknown if idx else cls(
-                raw=token, dclass=DeviceClass.HCONST, number=int(num, 16))
+                raw=f"H{int(num, 16):X}", dclass=DeviceClass.HCONST,
+                number=int(num, 16))
         try:
             dcls = DeviceClass(prefix)
             number = int(num, 16 if dcls in _HEX_CLASSES else 10)
         except ValueError:                   # unknown class, or D1A
             return unknown
-        special = SPECIAL_RELAYS.get(token)
+        name = prefix + (_hex_digits(number) if dcls in _HEX_CLASSES
+                         else str(number))
+        special = SPECIAL_RELAYS.get(name)
         system = {DeviceClass.INTERNAL} if dialect == "melsec_q" else {
             DeviceClass.INTERNAL, DeviceClass.DATA}
         if special or (dcls in system and number in _SYSTEM_RANGE):
             dcls = DeviceClass.SPECIAL
-        return cls(raw=token, dclass=dcls, number=number,
+        return cls(raw=name + idx, dclass=dcls, number=number,
                    indexed=bool(idx), special=special)
 
 
@@ -209,6 +253,49 @@ def implied_words(instr: Instruction) -> tuple[list[Device], list[Device]]:
     return [], []
 
 
+# (device letters, first number, last number); None = no limit known
+Span = tuple[str, Optional[int], Optional[int]]
+
+
+def touched_spans(instr: Instruction) -> list[Span]:
+    """Devices an instruction works on without naming each one: the rest of
+    a block (BMOV, FMOV, FROM, TO), the bits of K1M0, and whatever an
+    index-modified operand reaches at run time."""
+    op, ops = instr.op, instr.operands
+    count: Optional[int] = 1
+    if op in (Op.BMOV, Op.FMOV, Op.FROM, Op.TO) and len(ops) > 2:
+        count = ops[-1].number if ops[-1].dclass in (
+            DeviceClass.CONST, DeviceClass.HCONST) else None
+    spans: list[Span] = []
+    for i, d in enumerate(ops):
+        name, indexed = d.raw, d.indexed
+        if not indexed and re.search(r"[0-9A-F][VZ][0-9]*$", name):
+            name, indexed = re.sub(r"[VZ][0-9]*$", "", name), True
+        elif indexed:
+            name = name[:-1]
+        bits = 1
+        digits = _DIGITS.fullmatch(name)
+        if digits:
+            bits, name = 4 * int(digits.group(1)), digits.group(2)
+        at = address(name)
+        if at is None or at[0] in ("K", "H", "P", "N"):
+            continue
+        letters, first = at
+        if indexed:                      # V may be negative as well
+            spans.append((letters, None, None))
+        elif op is Op.FMOV and i == 0:   # one source value, repeated
+            spans.append((letters, first, first + bits - 1))
+        elif count is None:
+            spans.append((letters, first, None))
+        elif count * bits > 1:
+            spans.append((letters, first, first + count * bits - 1))
+    for d in (w for words in implied_words(instr) for w in words):
+        at = address(d.raw)
+        if at:
+            spans.append((*at, at[1]))
+    return spans
+
+
 _MANY = 99
 _OPERAND_COUNT = {
     **{op: (1, 1) for op in CONTACT_OPS | COIL_OPS},
@@ -241,7 +328,28 @@ def instruction_error(instr: Instruction) -> Optional[str]:
         return f"{name} takes {want} operand(s), found {len(ops)}"
     if any(d.dclass is DeviceClass.UNKNOWN for d in ops):
         return None
-    return _operand_role_error(op, name, ops)
+    return _operand_role_error(op, name, ops) or _constant_error(instr)
+
+
+def _constant_error(instr: Instruction) -> Optional[str]:
+    """Constants outside the register width, or a preset outside 0..32767
+    (16-bit K is -32768..32767, H is 0..FFFF; 32-bit forms double that:
+    ACPU Programming Manual (Common Instructions), IB(NA)-66250, BIN data)."""
+    op, name = instr.op, source_mnemonic(instr)
+    wide = is_wide_compare(instr) or op in (
+        Op.DMOV, Op.DADD, Op.DSUB, Op.DMUL, Op.DDIV)
+    bits = 32 if wide else 16
+    for d in instr.operands:
+        n = d.number
+        if d.dclass is DeviceClass.CONST and op is Op.OUT:
+            if not 0 <= n <= 32767:
+                return f"{name} preset {d.raw} is outside 0..32767"
+        elif d.dclass is DeviceClass.CONST:
+            if not -(1 << bits - 1) <= n < 1 << bits - 1:
+                return f"{d.raw} does not fit the {bits} bits of {name}"
+        elif d.dclass is DeviceClass.HCONST and n >= 1 << bits:
+            return f"{d.raw} does not fit the {bits} bits of {name}"
+    return None
 
 
 def _operand_role_error(op: Op, name: str,

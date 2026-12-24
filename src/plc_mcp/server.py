@@ -76,8 +76,9 @@ Working order for a MELSEC migration:
 
 Rules:
 - Every output is a draft. Never call it compiled, tested or ready.
-- A finding is the engineer's decision. Do not remove a TODO, fill an
-  UNMAPPED hole or delete a disabled rung without their explicit answer.
+- A finding is the engineer's decision. Do not remove a TODO, replace an
+  UNMAPPED or UNTRANSLATED name or delete a disabled rung without their
+  explicit answer.
 - H11 means a safety function was found and no code is written. Do not write
   that logic yourself and do not reword comments to get past it. A result
   without H11 is not a safety clearance.
@@ -131,7 +132,7 @@ async def branded_progress(ctx: Context, action: str):
     await report(1, "started")
     try:
         yield
-    except (ValueError, BuildError, EngineeringError) as e:
+    except (ValueError, OSError, BuildError, EngineeringError) as e:
         await report(2, "failed")
         raise ToolError(str(e)) from None
     except Exception:
@@ -201,7 +202,8 @@ async def plc_parse_melsec(params: ParseInput, ctx: Context) -> str:
                 else params.symbols_source, as_text=True)
             merge_symbols(prog, syms, source=(
                 params.symbols_source if by_path else "inline text"),
-                duplicates=sym_stats["duplicates_in_file"])
+                stats=sym_stats)
+            sym_stats.pop("skipped_text")    # same rows in summary
         _STORE[params.program_id] = prog
         return json.dumps({
             "program_id": params.program_id,

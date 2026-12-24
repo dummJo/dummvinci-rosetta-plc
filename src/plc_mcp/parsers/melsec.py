@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 from ..ir import (Program, Rung, Instruction, Device, Op,
-                 CONTACT_OPS, COIL_OPS, CMP_OPS, APPLIED_OPS)
+                 CONTACT_OPS, CMP_OPS, device_key)
 
 # Instructions that only build the logic result; anything else is an action
 # (coil, applied instruction, MC/MCR, unknown) that may end a network.
@@ -58,7 +58,9 @@ _OP_ALIASES = {
 }
 
 _LINE_RX = re.compile(r"^\s*(\d+)\s+(\S+)(?:\s+(.*))?$")
-_SYMBOL_RX = re.compile(r"^\s*([A-Z]{1,2}[0-9A-F]+V?)\s+(\S.*)$")
+_SYMBOL_RX = re.compile(
+    r"^\s*((?=[XY]|\S*\d)[A-Z]{1,2}[0-9A-F]+V?)\s+(\S.*)$", re.I)
+_HEADER_RX = re.compile(r"^\[(SYMBOLS|PROGRAM)\]\s*(.*)$", re.I)
 
 
 def _to_op(mnemonic: str) -> Op:
@@ -104,11 +106,12 @@ def parse_melsec_il(text: str, name: str = "MAIN",
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.upper().startswith("[SYMBOLS]"):
-            in_symbols = True
-            continue
-        if stripped.upper().startswith("[PROGRAM]"):
-            in_symbols = False
+        header = _HEADER_RX.match(stripped)
+        if header:
+            in_symbols = header.group(1).upper() == "SYMBOLS"
+            if header.group(2):     # not code, but H11 has to read it
+                prog.meta.setdefault("other_text", []).append(
+                    header.group(2))
             continue
         # comments
         if stripped.startswith(";") or stripped.startswith("//"):
@@ -118,7 +121,8 @@ def parse_melsec_il(text: str, name: str = "MAIN",
         if in_symbols:
             sm = _SYMBOL_RX.match(stripped)
             if sm:
-                _add_symbol(prog, sm.group(1).upper(), sm.group(2).strip(),
+                _add_symbol(prog, device_key(sm.group(1)),
+                            sm.group(2).strip(),
                             lineno)
             else:
                 unparsed.append({"line": lineno, "text": stripped})

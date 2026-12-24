@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 from xml.sax.saxutils import escape, quoteattr
@@ -55,11 +55,36 @@ class El:
         return self
 
 
+# Everything outside the Char production of XML 1.0, section 2.2
+# (https://www.w3.org/TR/xml/#charsets), which no escape can express.
+_NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd"
+                      "\U00010000-\U0010ffff]")
+
+
+def _xml_text(value: object) -> str:
+    """Characters XML cannot hold, written out as \\x01."""
+    return _NOT_XML.sub(lambda m: f"\\x{ord(m.group()):02x}", str(value))
+
+
+def checked_timestamp(value: str) -> str:
+    """xsd:dateTime needs a time as well as a date."""
+    try:
+        if "T" not in value:
+            raise ValueError
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise ValueError(f"timestamp {value!r} is not a date and time such "
+                         f"as {FIXED_TIMESTAMP}") from None
+    return value
+
+
 def _render(el: El, depth: int, out: list[str]) -> None:
     pad = "  " * depth
-    attrs = "".join(f" {k}={quoteattr(str(v))}" for k, v in el.attrs.items())
+    attrs = "".join(f" {k}={quoteattr(_xml_text(v))}"
+                    for k, v in el.attrs.items())
     if el.text is not None:
-        out.append(f"{pad}<{el.tag}{attrs}>{escape(el.text)}</{el.tag}>")
+        out.append(f"{pad}<{el.tag}{attrs}>{escape(_xml_text(el.text))}"
+                   f"</{el.tag}>")
     elif not el.children:
         out.append(f"{pad}<{el.tag}{attrs}/>")
     else:
@@ -135,7 +160,7 @@ def build_project_xml(project_name: str, pous: list[PouSpec],
                       task_pous: Optional[list[str]] = None,
                       task_interval: str = "T#10ms",
                       description: str = "") -> str:
-    ts = timestamp or FIXED_TIMESTAMP
+    ts = checked_timestamp(timestamp or FIXED_TIMESTAMP)
     root = El("project", {"xmlns": target.plcopen_ns})
     root.add(El("fileHeader", {
         "companyName": "PTTS", "productName": "dummvinci-rosetta-plc",
@@ -272,7 +297,6 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
     validate_iec_identifier(pou_name, "pou_name")
     reject_safety_text(st_code, pou_name, project_name)
     tgt = get_target(target, for_emit="plcopen")
-    ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     parts = split_program(st_code)
     if parts is None:
         spec = PouSpec(pou_name, st_code)
@@ -280,7 +304,8 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
         header, _name, sections, body = parts
         spec = PouSpec(pou_name, (header + "\n" + body) if header else body,
                        sections)
-    return build_project_xml(project_name, [spec], [], tgt, timestamp=ts)
+    return build_project_xml(project_name, [spec], [], tgt,
+                             timestamp=timestamp)
 
 
 def validate_plcopen(xml: str) -> tuple[bool, list[str]]:
@@ -389,13 +414,13 @@ def lint_st(st_code: str) -> dict:
     n_endvar = len(re.findall(r"\bEND_VAR\b", code))
     if n_var != n_endvar:
         issues.append(f"VAR/END_VAR mismatch: {n_var} vs {n_endvar}")
-    todos = re.findall(r"\(\* ?TODO \[(H\d+[^\]]*)\]", st_code)
+    todos = re.findall(r"(?:\(\*|//) ?TODO \[(H\d+[^\]]*)\]", st_code)
     for c, cnt in Counter(todos).most_common():
         warnings.append(f"{cnt}x unresolved TODO [{c}]")
-    unt = st_code.count("UNTRANSLATED")
+    unt = len(re.findall(r"\bUNTRANSLATED_\w+", code))
     if unt:
         issues.append(f"{unt} UNTRANSLATED instruction(s) remain")
-    unmapped = st_code.count("UNMAPPED")
+    unmapped = len(re.findall(r"\bUNMAPPED_\w+", code))
     if unmapped:
         issues.append(f"{unmapped} UNMAPPED device reference(s)")
     return {"ok": not issues, "issues": issues, "warnings": warnings,

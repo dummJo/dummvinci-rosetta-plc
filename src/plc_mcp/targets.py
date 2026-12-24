@@ -1,8 +1,8 @@
 """Target platform profiles for the emitters.
 
 A profile captures ONLY the differences that change the generated artifact
-mechanically: PLCopen namespace and GVL encoding, the CTU preset type of the
-vendor's standard library, the retain keyword, I/O allocation style, and the
+mechanically: PLCopen namespace and GVL encoding, whether time casts
+count in milliseconds, the retain keyword, I/O allocation style, and the
 libraries the generated code needs. Everything a profile cannot know (exact
 library versions, hardware retain support, I/O addresses) is written into
 `notes` and the bundle's IMPORT.md as an engineer check — never assumed.
@@ -47,7 +47,9 @@ class Target:
     # need unqualified access plus VAR_EXTERNAL in every POU.
     qualified_access: bool = True
     io_alloc: str = "none"     # "none" | "twincat_star" (AT %I* / AT %Q*)
-    ctu_pv_type: str = "WORD"  # CTU.PV / CTU.CV type in the vendor library
+    # DINT_TO_TIME / TIME_TO_DINT count milliseconds. IEC 61131-3 leaves the
+    # unit open; matiec (OpenPLC, Beremiz) uses seconds (iec_std_lib.h).
+    time_casts_in_ms: bool = True
     retain_keyword: str = "RETAIN"
     libraries: tuple[Library, ...] = ()
     import_steps: tuple[str, ...] = ()
@@ -74,7 +76,7 @@ _AB290 = ("https://help.plc.abb.com/Libraries/AB290/ABB%20-%20AC500/"
           "Use%20Cases/")
 
 _STD = Library("Standard", "IEC timers/counters/edges used by the generated "
-               "code: TON, CTU, R_TRIG, F_TRIG")
+               "code: TON, R_TRIG")
 _UTIL = Library("Util", "common in large projects: BCD_TO_INT/INT_TO_BCD, "
                 "BLINK, HYSTERESIS, PID, RAMP — not needed by the draft "
                 "itself", required=False)
@@ -147,7 +149,7 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
         codesys_based=True, supported=True, code_format="codesys4",
         fb_namespace="Standard.",
         libraries=(
-            Library("Standard", "TON, CTU and R_TRIG, called as "
+            Library("Standard", "TON and R_TRIG, called as "
                     "Standard.TON and so on. Reference it in Libraries.json "
                     "under the namespace Standard",
                     reference="https://content.helpme-codesys.com/en/"
@@ -181,8 +183,8 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
         codesys_based=True, supported=True,
         io_alloc="twincat_star", retain_keyword="PERSISTENT",
         libraries=(
-            Library("Tc2_Standard", "IEC timers/counters/edges: TON, CTU, "
-                    "R_TRIG, F_TRIG"),
+            Library("Tc2_Standard", "IEC timers/counters/edges: TON, "
+                    "R_TRIG"),
             Library("Tc2_System", "system functions, common in large "
                     "projects", required=False),
             Library("Tc2_Utilities", "conversions, time, file helpers",
@@ -226,19 +228,23 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
         ide="Any PLCopen TC6 importer",
         codesys_based=False, supported=True,
         plcopen_ns=TC6_0201, gvl_style="tc6_resource",
-        qualified_access=False, ctu_pv_type="INT",
-        libraries=(Library("IEC 61131-3 standard FBs", "TON, CTU, R_TRIG, "
-                           "F_TRIG are part of the language standard"),),
+        qualified_access=False, time_casts_in_ms=False,
+        libraries=(Library("IEC 61131-3 standard FBs", "TON and R_TRIG "
+                           "are part of the language standard"),),
         import_steps=("Import plcopen/<project>.xml; globals live in "
                       "configuration 'Config' / resource 'Resource' and "
                       "each POU declares VAR_EXTERNAL for what it uses",),
-        notes=("CTU.PV is INT per IEC 61131-3 (CODESYS uses WORD).",)),
+        notes=("One program per project: strict IEC has one name space for "
+               "all globals, and a PROGRAM cannot call another one.",
+               "A timer current value in the logic (MOV T0 D0) is left as "
+               "an UNMAPPED name: the unit of TIME_TO_DINT is not "
+               "standardised.")),
     Target(
         id="siemens_tia", vendor="Siemens",
         platform="S7-1200 / S7-1500 (optimized blocks)",
         ide="TIA Portal V12 to V21.1 (STEP 7), external source files",
         codesys_based=False, supported=True, code_format="scl",
-        qualified_access=False, ctu_pv_type="INT",
+        qualified_access=False,
         ide_versions=TIA_VERSIONS,
         libraries=(Library("STEP 7 basic instructions", "TON_TIME. The "
                            "source names no instruction version, so the one "

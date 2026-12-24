@@ -4,8 +4,8 @@ Finds every construct whose meaning does NOT survive a mechanical
 translation to IEC 61131-3 and emits a [VERIFY]-style assumption register.
 This encodes the lessons of the Tsukishima dossier (Section 4):
 
-  H1  ALWAYS_OFF contact in series      -> rung can never be true; almost
-                                           always a commissioning disable.
+  H1  ALWAYS_OFF contact in series (or  -> rung can never be true; almost
+      NC on ALWAYS_ON)                     always a commissioning disable.
                                            Human decision required.
   H2  ALWAYS_ON / first-scan specials   -> systematic replacement pass
                                            (TRUE literal / init flag).
@@ -15,12 +15,15 @@ This encodes the lessons of the Tsukishima dossier (Section 4):
   H5  Index register V                  -> array indexing rewrite.
   H6  TO/FROM (special module buffer)   -> fieldbus/module code: no
                                            translation path, redesign.
-  H7  CJ conditional jumps              -> restructure as conditional calls.
+  H7  CJ jumps, CALL/RET subroutines    -> restructure as conditional calls.
   H8  Multiple OUT coils on one device  -> scan-order dependency risk.
   H9  Unknown or damaged source         -> parser gap, exotic instruction,
                                            truncated line, missing operand,
-                                           broken LD/ANB/MPS stack.
-  H10 RST on wide ranges / FMOV K0      -> bulk memory wipe, guard carefully.
+                                           broken LD/ANB/MPS stack, step
+                                           numbers that go back or jump,
+                                           code after END.
+  H10 BMOV / FMOV block operations      -> rewrite as array copy or fill;
+                                           FMOV K0 is a bulk memory wipe.
   H12 Wide results / register pairs     -> 16-bit * writes a 32-bit product
                                            to Dn:Dn+1, / writes the remainder
                                            to Dn+1, 32-bit ops (D+, DMOV,
@@ -62,9 +65,9 @@ from functools import lru_cache
 from importlib.resources import files
 from typing import Any
 
-from ..ir import (Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS,
+from ..ir import (Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS, address,
                   implied_words, instruction_error, is_pulse_form,
-                  source_mnemonic)
+                  source_mnemonic, touched_spans)
 from .xref import build_xref
 
 SEVERITY = {"BLOCKER": 3, "MAJOR": 2, "MINOR": 1}
@@ -132,7 +135,8 @@ class EmissionRefused(ValueError):
 
 # Findings that make any generated ST a guess about what the source said.
 REFUSE_CODES = ("H9-EMPTY-PROGRAM", "H9-UNPARSED-LINE",
-                "H9-MALFORMED-INSTRUCTION", "H9-INVALID-CONDITION-STACK")
+                "H9-MALFORMED-INSTRUCTION", "H9-INVALID-CONDITION-STACK",
+                "H9-CODE-AFTER-END")
 
 _SAFETY_REFUSAL = (
     "SAFETY BOUNDARY HIT [H11-SAFETY-BOUNDARY]: code emission refused. "
@@ -177,10 +181,15 @@ DISCLAIMER = "NOT for safety-instrumented functions / SIL-rated loops."
 
 def reject_safety_text(text: str, *names: str) -> None:
     """H11 for code and object names that did not come through the parser
-    (plc_emit_plcopen_xml and plc_emit_scl accept any ST)."""
+    (plc_emit_plcopen_xml and plc_emit_scl accept any ST), and the last
+    look at every text an emitter returns."""
     screened = text.replace(DISCLAIMER, "")
     if "SAFETY-BOUNDARY" in text or _safety_category(screened, *names):
-        raise EmissionRefused(_SAFETY_REFUSAL, ["H11-SAFETY-BOUNDARY"])
+        hit = next((t.strip() for t in [*names, *screened.splitlines()]
+                    if _safety_category(t)), "")
+        where = f" Found in: {hit[:120]!r}." if hit else ""
+        raise EmissionRefused(_SAFETY_REFUSAL + where,
+                              ["H11-SAFETY-BOUNDARY"])
 
 
 def _condition_errors(prog: Program) -> list[tuple[int, str]]:
@@ -227,6 +236,51 @@ def _condition_errors(prog: Program) -> list[tuple[int, str]]:
     return errors
 
 
+# A bit contact takes 1 step on A CPUs and up to 3 on Q CPUs (extended
+# device numbers): ACPU Programming Manual (Common Instructions),
+# IB(NA)-66250, and QCPU Programming Manual, SH(NA)-080809ENG, number of
+# steps. [VERIFY] pages. Other instructions differ too much to judge a gap.
+_CONTACT_STEPS = 3
+
+
+def _step_findings(prog: Program) -> list[tuple[str, str, int, str]]:
+    """(code, severity, step, detail) for step numbers that do not run on
+    and for instructions the PLC never reached."""
+    out, last, ended = [], None, False
+    starts = {id(r.instructions[0]) for r in prog.rungs if r.instructions}
+    for instr in prog.all_instructions():
+        name = source_mnemonic(instr)
+        if ended and instr.op not in (Op.NOP, Op.END):
+            out.append(("H9-CODE-AFTER-END", "BLOCKER", instr.step,
+                        f"{name} stands after END, where the PLC scan "
+                        f"stops ({instr.raw})."))
+            ended = False                # one finding per END is enough
+        if last is not None:
+            jump = instr.step - last.step
+            if jump <= 0:
+                # excerpts put whole networks in any order
+                out.append(("H9-STEP-ORDER", "MAJOR" if id(instr) in starts
+                            else "BLOCKER", instr.step,
+                            f"Step {instr.step} ({name}) follows step "
+                            f"{last.step} ({source_mnemonic(last)})."))
+            elif last.op in CONTACT_OPS and jump > _CONTACT_STEPS:
+                out.append(("H9-STEP-GAP", "MAJOR", last.step,
+                            f"{jump - 1} step numbers are missing after "
+                            f"{source_mnemonic(last)} at step "
+                            f"{last.step}."))
+        last, ended = instr, ended or instr.op is Op.END
+    return out
+
+
+_STEP_ACTION = {
+    "H9-CODE-AFTER-END": "Split the listing: a second program needs its own "
+                         "source, a subroutine a manual conversion.",
+    "H9-STEP-ORDER": "Check whether two listings were joined or lines were "
+                     "moved. The order decides the result of the scan.",
+    "H9-STEP-GAP": "Compare with the original listing. Lines may be missing "
+                   "inside this network.",
+}
+
 # Default timer allocation: T0-T199 100 ms, T200-T255 10 ms. ACPU/QCPU-A
 # Programming Manual (Fundamentals), IB(NA)-66249, "Timer T". [VERIFY] page.
 _FAST_TIMERS = range(200, 256)
@@ -250,7 +304,8 @@ def _wide_result(instr) -> str | None:
         return (f"{name} stores a 64-bit product; it also uses {words}. The "
                 f"draft does not translate it.")
     if instr.op is Op.DIV:
-        return f"{name} stores the remainder in {words}."
+        return (f"{name} stores the remainder in {words}. A zero divisor "
+                f"is an operation error in the PLC; the draft has no guard.")
     if instr.op is Op.MUL:
         return f"{name} stores the upper half of the product in {words}."
     return f"{name} works on register pairs; it also uses {words}."
@@ -292,6 +347,16 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
             "H9-INVALID-CONDITION-STACK", "BLOCKER", step, why + ".",
             "Restore the complete network from the vendor export. A missing "
             "condition is never guessed."))
+    for code, severity, step, detail in _step_findings(prog):
+        flags.append(_flag(code, severity, step, detail, _STEP_ACTION[code]))
+    rows = prog.meta.get("skipped_symbol_rows", [])
+    if rows:
+        flags.append(_flag(
+            "H9-SYMBOL-ROWS", "MINOR", 0,
+            f"{len(rows)} row(s) of the symbol list name no device, first: "
+            f"{rows[0]!r}.",
+            "Headers and titles are fine. Correct any row that was meant to "
+            "describe a device."))
 
     for rung in prog.rungs:
         contact_specials = []
@@ -313,11 +378,15 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
 
             if op in CONTACT_OPS:
                 for d in instr.operands:
-                    if d.special == "ALWAYS_OFF" and op in (Op.LD, Op.AND):
+                    if (d.special == "ALWAYS_OFF" and op in (Op.LD, Op.AND)
+                            or d.special == "ALWAYS_ON"
+                            and op in (Op.LDI, Op.ANI)):
+                        kind = "NO" if op in (Op.LD, Op.AND) else "NC"
+                        state = d.special.lower().replace("_", "-")
                         flags.append(_flag(
                             "H1-ALWAYS-OFF-SERIES", "BLOCKER", instr.step,
-                            f"NO contact on {d.raw} (always-OFF) in series — "
-                            f"rung as written can never energize.",
+                            f"{kind} contact on {d.raw} ({state}) in series "
+                            f"— rung as written can never energize.",
                             "Open original in GX Developer: confirm NO vs NC "
                             "and whether this is a deliberate commissioning "
                             "disable. Document decision before porting."))
@@ -347,10 +416,12 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                         f"not exist outside A-series.",
                         "Rewrite the divide/multiply + MOV pair as one "
                         "direct ST expression."))
-                if d.indexed:
+                if d.indexed or d.dclass is DeviceClass.INDEX:
+                    what = "Index-modified device" if d.indexed else \
+                        "Index register"
                     flags.append(_flag(
                         "H5-INDEX-REGISTER", "MAJOR", instr.step,
-                        f"Index-modified device {d.raw}.",
+                        f"{what} {d.raw}.",
                         "Rewrite as array indexing over a declared ARRAY "
                         "variable; verify bounds."))
 
@@ -389,6 +460,14 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                     "Restructure as a conditional program/POU call; verify "
                     "no coil freeze-state assumptions across the jump."))
 
+            if op in (Op.CALL, Op.RET):
+                flags.append(_flag(
+                    "H7-SUBROUTINE", "BLOCKER", instr.step,
+                    f"{instr.raw}: subroutine call or return.",
+                    "Convert the subroutine to its own POU by hand and call "
+                    "it here. Check what its outputs and timers do while it "
+                    "is not called."))
+
             if op is Op.UNKNOWN:
                 flags.append(_flag(
                     "H9-UNKNOWN-MNEMONIC", "BLOCKER", instr.step,
@@ -396,8 +475,16 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                     "Parser does not know this instruction. Extend parser "
                     "or convert this rung manually."))
 
-            if op is Op.FMOV and instr.operands and \
-                    instr.operands[0].raw in ("K0", "H0"):
+            wipe = op is Op.FMOV and instr.operands and \
+                instr.operands[0].raw in ("K0", "H0")
+            if op in (Op.BMOV, Op.FMOV) and not wipe:
+                flags.append(_flag(
+                    "H10-BLOCK-OPERATION", "MAJOR", instr.step,
+                    f"{source_mnemonic(instr)} block operation: "
+                    f"{' '.join(x.raw for x in instr.operands)}.",
+                    "Rewrite as an array copy or fill over declared ARRAY "
+                    "variables; keep the execution condition."))
+            if wipe:
                 flags.append(_flag(
                     "H10-BULK-WIPE", "MAJOR", instr.step,
                     f"FMOV K0 bulk clear: {' '.join(x.raw for x in instr.operands)}.",
@@ -452,12 +539,14 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
     # unknown instructions, which the xref cannot classify.
     safety_categories: set[str] = set()
     safety_networks: set[int] = set()
-    other_names: dict[str, list[str]] = {}
+    names_of: dict[str, list[str]] = {
+        dev: [text] for dev, text in prog.symbols.items()}
     for c in prog.meta.get("symbol_conflicts", []):
-        other_names.setdefault(c["device"], []).append(c["external"])
+        names_of.setdefault(c["device"], []).append(c["external"])
     used: dict[str, int] = {}
     networks: dict[str, set[int]] = {}
     describable: set[str] = set()   # devices a comment export can name
+    spans: list[tuple[tuple, int, int]] = []
     for rung in prog.rungs:
         for instr in rung.instructions:
             for d in instr.operands:
@@ -465,22 +554,50 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                 networks.setdefault(d.raw, set()).add(rung.start_step)
                 if d.dclass not in _NO_DESCRIPTION and not d.special:
                     describable.add(d.raw)
+            spans += [(span, instr.step, rung.start_step)
+                      for span in touched_spans(instr)]
     unnamed = sum(1 for dev in describable if not prog.symbols.get(dev))
-    for dev, first in sorted(used.items(), key=lambda kv: (kv[1], kv[0])):
-        sym = prog.symbols.get(dev, "")
-        cat = _safety_category(sym, dev, *other_names.get(dev, []))
+    elsewhere: list[str] = []
+    for dev in dict.fromkeys([*used, *names_of]):
+        cat = _safety_category(dev, *names_of.get(dev, []))
         if not cat:
             continue
+        at = address(dev)
+        inside = [(step, net) for (letters, first, last), step, net in spans
+                  if at and at[0] == letters
+                  and (first is None or first <= at[1])
+                  and (last is None or at[1] <= last)]
+        if dev in used:
+            inside.append((used[dev], min(networks[dev])))
+        if not inside:
+            elsewhere.append(dev)
+            continue
         safety_categories.add(cat)
-        safety_networks |= networks[dev]
+        safety_networks |= {net for _, net in inside} \
+            | networks.get(dev, set())
+        sym = prog.symbols.get(dev, "")
+        how = "" if dev in used else ", inside a block, pair or indexed " \
+            "access,"
         flags.append(_flag(
-            "H11-SAFETY-BOUNDARY", "BLOCKER", first,
-            f"{dev}{' (' + sym + ')' if sym else ''} matches a "
+            "H11-SAFETY-BOUNDARY", "BLOCKER", min(s for s, _ in inside),
+            f"{dev}{' (' + sym + ')' if sym else ''}{how} matches a "
             f"safety-instrumented pattern [{cat}]. Safety functions are OUT "
             f"OF SCOPE for mechanical translation.", _H11_ACTION))
+    if elsewhere:
+        flags.append(_flag(
+            "H11-DESCRIBED-NOT-USED", "MAJOR", 0,
+            f"{len(elsewhere)} device(s) with a safety description do not "
+            f"appear in this listing: {', '.join(elsewhere[:10])}"
+            f"{' ...' if len(elsewhere) > 10 else ''}.",
+            "Confirm that the safety networks were left out on purpose and "
+            "are engineered in the certified toolchain."))
     texts = [(r.start_step, r.comment) for r in prog.rungs if r.comment]
+    texts += [(r.start_step, i.raw) for r in prog.rungs
+              for i in r.instructions if i.op is Op.UNKNOWN]
     commented = set(texts)
     texts += [(0, ln["text"]) for ln in prog.meta.get("unparsed_lines", [])]
+    texts += [(0, t) for key in ("other_text", "skipped_symbol_rows")
+              for t in prog.meta.get(key, [])]
     for step, text in texts + [(0, prog.name)]:
         cat = _safety_category(text)
         if not cat:
@@ -490,7 +607,7 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
             safety_networks.add(step)
         flags.append(_flag(
             "H11-SAFETY-BOUNDARY", "BLOCKER", step,
-            f"Comment or program name {text!r} matches a "
+            f"Text or program name {text!r} matches a "
             f"safety-instrumented pattern [{cat}].", _H11_ACTION))
     if unnamed:
         flags.append(_flag(

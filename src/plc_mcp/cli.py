@@ -18,8 +18,8 @@ from pathlib import Path
 
 from . import __version__
 from .analysis.semantics import flag_semantics
-from .build import (EXIT_BLOCKERS, EXIT_ERROR, EXIT_OK, EXIT_SAFETY,
-                    BuildError, build_from_config)
+from .build import (DIALECTS, EXIT_BLOCKERS, EXIT_ERROR, EXIT_OK,
+                    EXIT_SAFETY, BuildError, build_from_config)
 from .parsers.melsec import parse_melsec_il
 from .parsers.symbols import load_symbols, merge_symbols, read_text_file
 from .targets import TARGETS
@@ -44,8 +44,7 @@ def _cmd_analyze(args) -> int:
                            dialect=args.dialect)
     if args.symbols:
         syms, stats = load_symbols(Path(args.symbols))
-        merge_symbols(prog, syms, source=args.symbols,
-                      duplicates=stats["duplicates_in_file"])
+        merge_symbols(prog, syms, source=args.symbols, stats=stats)
     flags = flag_semantics(prog)
     s = flags["summary"]
     if args.json:
@@ -107,7 +106,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("analyze", help="parse + hazard register for one file")
     p.add_argument("file")
     p.add_argument("--symbols")
-    p.add_argument("--dialect", default="melsec_a")
+    p.add_argument("--dialect", default=DIALECTS[0], choices=DIALECTS)
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=_cmd_analyze)
     p = sub.add_parser("build", help="build a project bundle from JSON config")

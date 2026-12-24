@@ -57,15 +57,11 @@ def test_emit_st_and_lint():
     res = lint_st(st)
     assert not [i for i in res["issues"] if "mismatch" in i], res["issues"]
 
-def test_counter_ctu():
+def test_counter_is_explicit_logic():
     p = _prog()
     st = emit_st(p, flag_semantics(p))
-    # CODESYS Standard CTU.PV is WORD -> explicit conversion of the INT
-    # register (generic IEC target keeps "PV := D279", see
-    # test_stack_semantics.test_generic_target_ctu_preset_is_int)
-    assert "cC10(CU :=" in st and "PV := INT_TO_WORD(D279)" in st
-    assert "cC10 : CTU;" in st
-    assert "cC10 : TON" not in st
+    assert "cC10_Q := (cC10_CV >= D279);" in st
+    assert "cC10_CV : INT;" in st and "CTU" not in st
 
 def test_report():
     from plc_mcp.analysis.report import generate_report

@@ -21,10 +21,11 @@ Output is deterministic: same inputs and options -> byte-identical files.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
-from ..analysis.semantics import require_emittable
+from ..analysis.semantics import reject_safety_text, require_emittable
 from ..branding import GENERATOR
 from ..ir import Op, Program, Rung
 from ..targets import DEFAULT_TARGET, Target, get_target
@@ -36,6 +37,10 @@ from .st import (Translator, VarDecl, draft_header, flags_by_step,
 
 _ROLE_OF_KIND = {"input": "io", "output": "io", "mem": "mem", "fb": "mem",
                  "retain": "retain"}
+
+
+# https://learn.microsoft.com/windows/win32/fileio/naming-a-file
+_WINDOWS_DEVICE = re.compile(r"(CON|PRN|AUX|NUL|COM\d|LPT\d)", re.I)
 
 
 @dataclass
@@ -187,10 +192,16 @@ def program_ids(progs: list[Program]) -> list[str]:
         if pid[0].isdigit():
             pid = f"P{pid}"
         ids.append(pid)
-    dupes = sorted({x for x in ids if ids.count(x) > 1})
+    low = [x.casefold() for x in ids]     # IEC names and Windows folders
+    dupes = sorted({x for x in ids if low.count(x.casefold()) > 1})
     if dupes:
         raise ValueError(f"program ids collide after sanitising: {dupes} — "
-                         f"give each program a distinct id")
+                         f"give each program a distinct id (upper and lower "
+                         f"case count as the same)")
+    reserved = sorted(x for x in ids if _WINDOWS_DEVICE.fullmatch(x))
+    if reserved:
+        raise ValueError(f"program ids {reserved} are device names in "
+                         "Windows and cannot be folders there")
     return ids
 
 
@@ -236,6 +247,10 @@ def emit_project(items: list[tuple[Program, dict]],
     progs = [p for p, _ in items]
     pids = program_ids(progs)
     multi = len(items) > 1
+    if multi and not tgt.qualified_access:
+        raise ValueError(
+            f"{tgt.id} has one name space for all globals, so M0 of two "
+            "programs would be one variable: build one project per program")
     pous: list[Pou] = []
     gvls: list[Gvl] = []
     summaries: dict = {}
@@ -257,6 +272,10 @@ def emit_project(items: list[tuple[Program, dict]],
         chunks = segment_rungs(prog.rungs, opt.max_networks_per_pou)
         width = max(2, len(str(len(chunks))))
         single = len(chunks) == 1
+        if not single and not tgt.qualified_access:
+            raise ValueError(
+                f"max_networks_per_pou is not available for {tgt.id}: in "
+                "IEC 61131-3 a PROGRAM cannot call another PROGRAM")
 
         def externals() -> list[VarDecl]:
             if tgt.qualified_access:
@@ -317,9 +336,13 @@ def emit_project(items: list[tuple[Program, dict]],
             prog, s, [p.name for p in pous if p.program == pid],
             f"PRG_{pid}")
 
-    names = [p.name for p in pous] + [g.name for g in gvls]
+    names = [n.casefold() for n in [*(p.name for p in pous),
+                                    *(g.name for g in gvls)]]
     clash = sorted({n for n in names if names.count(n) > 1})
     if clash:
         raise ValueError(f"object name collision in project: {clash}")
-    return ProjectModel(opt, tgt, pous, gvls, pids, summaries,
-                        sorted(fb_types))
+    model = ProjectModel(opt, tgt, pous, gvls, pids, summaries,
+                         sorted(fb_types))
+    for name, text in model.st_files().items():
+        reject_safety_text(text, name)
+    return model

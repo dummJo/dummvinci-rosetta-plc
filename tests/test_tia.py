@@ -81,16 +81,16 @@ def test_text_works_for_every_release():
         assert "InstructionName" not in scl and "PartName" not in scl
         assert not re.search(r"\b[RF]_TRIG\b", scl)
         assert scl.isascii()
-        assert not re.search(r"\(\*(?!UNMAPPED|TODO \[H3\])", scl), name
+        assert not re.search(r"\(\*(?!TODO \[H3\])", scl), name
 
 
 def test_comment_rewrite_never_swallows_code():
     prog = parse_melsec_il("0 LD X0\n1 OUT M0 ; a\n2 LD M0\n3 OUT Y0")
     st = _code(emit_tia_scl(prog))
     assert "#xM0 := #xDI_X0;" in st and "#xDO_Y0 := #xM0;" in st
-    text = "a := (*UNMAPPED Q1*) + b; (* x *)\n(* y\n   z *)\nc := 1;"
+    text = "a := (*TODO [H3] Q1*) + b; (* x *)\n(* y\n   z *)\nc := 1;"
     assert _line_comments(text) == (
-        "a := (*UNMAPPED Q1*) + b; // x\n// y\n// z\nc := 1;")
+        "a := (*TODO [H3] Q1*) + b; // x\n// y\n// z\nc := 1;")
 
 
 def test_edges_are_stored_bits():
@@ -107,13 +107,12 @@ def test_counter_is_explicit_and_not_retentive():
     prog = parse_melsec_il("0 LD X0\n1 OUT C1 K5\n2 LD X1\n3 RST C1\n"
                            "4 LD C1\n5 OUT Y0\n6 LD> C1 K2\n7 OUT Y1")
     scl = emit_tia_scl(prog)
-    assert ("#rtS1_Q := (#xDI_X0) AND NOT #rtS1_M;\n"
-            "#rtS1_M := #xDI_X0;\n"
-            "IF #rtS1_Q AND (#icC1 < 32767) THEN #icC1 := #icC1 + 1; "
-            "END_IF;\n"
-            "#xcC1 := (#icC1 >= 5);") in scl
-    assert "IF #xDI_X1 THEN #icC1 := 0; #xcC1 := FALSE; END_IF;" in scl
-    assert "#xDO_Y0 := #xcC1;" in scl and "#xDO_Y1 := (#icC1 > 2);" in scl
+    assert ("IF #xDI_X0 AND NOT #cC1_CU AND NOT #cC1_Q THEN #cC1_CV := "
+            "#cC1_CV + 1; #cC1_Q := (#cC1_CV >= 5); END_IF;\n"
+            "#cC1_CU := #xDI_X0;") in scl
+    assert ("IF #xDI_X1 THEN #cC1_CV := 0; #cC1_Q := FALSE; #cC1_CU := "
+            "FALSE; END_IF;") in scl
+    assert "#xDO_Y0 := #cC1_Q;" in scl and "#xDO_Y1 := (#cC1_CV > 2);" in scl
     assert "VAR RETAIN" not in scl
 
 

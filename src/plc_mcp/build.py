@@ -49,7 +49,7 @@ from .analysis.report import generate_report
 from .analysis.semantics import (flag_semantics, refusal,
                                  reject_safety_text)
 from .analysis.xref import build_xref
-from .emitters.plcopen import FIXED_TIMESTAMP
+from .emitters.plcopen import FIXED_TIMESTAMP, checked_timestamp
 from .emitters.project import (ProjectModel, ProjectOptions, emit_project,
                                emit_scl_project, program_ids)
 from .emitters.scl import scl_file_text
@@ -66,6 +66,9 @@ CONFIG_KEYS = {"project", "target", "naming", "max_networks_per_pou",
                "timer_base_ms", "output_dir", "programs", "io_profile",
                "timestamp", "task_interval_ms", "libraries", "ide_version"}
 PROGRAM_KEYS = {"id", "source", "dialect", "symbols", "io_profile"}
+DIALECTS = ("melsec_a", "melsec_q")
+_INT_LIMITS = {"timer_base_ms": (1, 1000), "task_interval_ms": (1, 60000),
+               "max_networks_per_pou": (0, 100000)}
 _PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 _IDE_SCRIPT = Path(__file__).parent / "ide" / "codesys_import_build.py"
 LIBRARY_KEYS = {"name", "version", "purpose", "required", "vendor"}
@@ -103,6 +106,46 @@ def _check_keys(obj: dict, allowed: set, where: str) -> None:
                          f"{sorted(allowed)}")
 
 
+def _check_config(cfg) -> None:
+    """Types and limits, so that a wrong value is named, not a traceback."""
+    if not isinstance(cfg, dict):
+        raise BuildError("project config must be a JSON object")
+    _check_keys(cfg, CONFIG_KEYS, "project config")
+    programs = cfg.get("programs")
+    if not isinstance(programs, list) or not programs:
+        raise BuildError("project config needs a non-empty 'programs' list")
+    for i, p in enumerate(programs):
+        if not isinstance(p, dict):
+            raise BuildError(f"programs[{i}] must be an object with 'id' "
+                             "and 'source'")
+        _check_keys(p, PROGRAM_KEYS, f"programs[{i}]")
+        if not p.get("id") or not p.get("source"):
+            raise BuildError(f"programs[{i}] needs 'id' and 'source'")
+        _check_strings(p, ("id", "source", "symbols"), f"programs[{i}].")
+        if p.get("dialect", DIALECTS[0]) not in DIALECTS:
+            raise BuildError(f"programs[{i}].dialect {p['dialect']!r} is "
+                             f"not one of {', '.join(DIALECTS)}")
+    _check_strings(cfg, ("project", "target", "naming", "output_dir",
+                         "timestamp", "ide_version"), "")
+    for key, (low, high) in _INT_LIMITS.items():
+        _check_int(key, cfg.get(key, low), low, high)
+    if not isinstance(cfg.get("libraries") or [], list):
+        raise BuildError("libraries must be a list")
+
+
+def _check_strings(obj: dict, keys, where: str) -> None:
+    for key in keys:
+        if obj.get(key) is not None and not isinstance(obj[key], str):
+            raise BuildError(f"{where}{key} must be text, found "
+                             f"{obj[key]!r}")
+
+
+def _check_int(key: str, value, low: int, high: int) -> None:
+    if type(value) is not int or not low <= value <= high:
+        raise BuildError(f"{key} must be a whole number from {low} to "
+                         f"{high}, found {value!r}")
+
+
 def _project_libraries(libs) -> list[dict]:
     out = []
     for i, lib in enumerate(libs or []):
@@ -125,17 +168,12 @@ def build_from_config(config_path, out_dir=None, force: bool = False
     base = cfg_path.parent
     try:
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         raise BuildError(f"cannot read project config {cfg_path}: {e}") from e
-    _check_keys(cfg, CONFIG_KEYS, "project config")
-    if not cfg.get("programs"):
-        raise BuildError("project config needs a non-empty 'programs' list")
+    _check_config(cfg)
     programs: list[Program] = []
     inputs: list[dict] = []
     for i, p in enumerate(cfg["programs"]):
-        _check_keys(p, PROGRAM_KEYS, f"programs[{i}]")
-        if not p.get("id") or not p.get("source"):
-            raise BuildError(f"programs[{i}] needs 'id' and 'source'")
         src = (base / p["source"]).resolve()
         try:
             data = src.read_bytes()
@@ -144,6 +182,7 @@ def build_from_config(config_path, out_dir=None, force: bool = False
         text, enc = read_text_file(src)
         prog = parse_melsec_il(text, name=p["id"],
                                dialect=p.get("dialect", "melsec_a"))
+        prog.meta.setdefault("other_text", []).append(Path(p["source"]).name)
         inputs.append({"role": "source", "program": p["id"],
                        "path": p["source"], "encoding": enc,
                        "sha256": _sha(data)})
@@ -151,10 +190,10 @@ def build_from_config(config_path, out_dir=None, force: bool = False
             sym_path = (base / p["symbols"]).resolve()
             try:
                 syms, stats = load_symbols(sym_path)
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 raise BuildError(f"programs[{i}] symbols: {e}") from e
-            merge_symbols(prog, syms, source=p["symbols"],
-                          duplicates=stats["duplicates_in_file"])
+            merge_symbols(prog, syms, source=p["symbols"], stats=stats)
+            prog.meta["other_text"].append(sym_path.name)
             inputs.append({"role": "symbols", "program": p["id"],
                            "path": p["symbols"],
                            "encoding": stats["encoding"],
@@ -169,11 +208,11 @@ def build_from_config(config_path, out_dir=None, force: bool = False
     return build_programs(
         programs, project=cfg.get("project", "ptts_migration"),
         target=cfg.get("target"), naming=cfg.get("naming", "legacy"),
-        max_networks_per_pou=int(cfg.get("max_networks_per_pou", 0)),
-        timer_base_ms=int(cfg.get("timer_base_ms", 100)),
+        max_networks_per_pou=cfg.get("max_networks_per_pou", 0),
+        timer_base_ms=cfg.get("timer_base_ms", 100),
         output_dir=out, force=force, io_profile=cfg.get("io_profile"),
         timestamp=cfg.get("timestamp"),
-        task_interval_ms=int(cfg.get("task_interval_ms", 10)),
+        task_interval_ms=cfg.get("task_interval_ms", 10),
         libraries=cfg.get("libraries"), inputs=inputs,
         ide_version=cfg.get("ide_version"))
 
@@ -318,9 +357,13 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
     try:
         tgt = get_target(target, for_emit=True)
         ide_version = resolve_ide_version(tgt, ide_version)
+        ts = checked_timestamp(_resolve_timestamp(timestamp))
+        _check_int("timer_base_ms", timer_base_ms, 1, 1000)
+        reject_safety_text("", *(
+            str(v) for lib in _project_libraries(libraries)
+            for v in lib.values()))
     except ValueError as e:
         raise BuildError(str(e)) from e
-    ts = _resolve_timestamp(timestamp)
     if not _PROJECT_RX.fullmatch(project):
         raise BuildError(f"project name {project!r} becomes a file name: use "
                          "1 to 64 letters, digits, spaces, '_', '-' or '.', "

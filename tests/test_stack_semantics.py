@@ -82,11 +82,14 @@ def test_timer_in_word_context_reads_elapsed_value_not_q():
     assert "tT5.Q > 20" not in st
 
 
-def test_counter_reset_drives_reset_input_and_value_reads_cv():
+def test_counter_stops_at_the_preset_and_rst_clears_all_of_it():
     st = _st()
-    assert "cC3(CU := xDI_X17, RESET := FALSE, PV := 5);" in st
-    assert "IF xDI_X18 THEN cC3(RESET := TRUE); END_IF;" in st
-    assert "D11 := WORD_TO_INT(cC3.CV);" in st
+    assert ("IF xDI_X17 AND NOT cC3_CU AND NOT cC3_Q THEN cC3_CV := cC3_CV "
+            "+ 1; cC3_Q := (cC3_CV >= 5); END_IF;\n"
+            "cC3_CU := xDI_X17;") in st
+    assert ("IF xDI_X18 THEN cC3_CV := 0; cC3_Q := FALSE; cC3_CU := FALSE; "
+            "END_IF;") in st
+    assert "D11 := cC3_CV;" in st
     assert ".Q := FALSE" not in st   # never assign an FB output
 
 
@@ -126,12 +129,12 @@ def test_h12_wide_result_flagged_not_hidden():
                for x in flag_semantics(gold)["flags"])
 
 
-def test_generic_target_ctu_preset_is_int():
+def test_every_target_gets_the_same_counter():
     gold = parse_melsec_il(sample("process_excerpt.il"))
-    st = emit_st(gold, flag_semantics(gold), target="generic_plcopen")
-    assert "PV := D279" in st
-    st_cds = emit_st(gold, flag_semantics(gold), target="abb_ac500_v3")
-    assert "PV := INT_TO_WORD(D279)" in st_cds
+    lines = [[ln for ln in emit_st(gold, target=t).splitlines()
+              if "cC10_" in ln]
+             for t in ("generic_plcopen", "abb_ac500_v3", "codesys_v4")]
+    assert len(lines[0]) >= 5 and lines[0] == lines[1] == lines[2]
 
 
 def test_emitted_code_has_no_nested_comments():

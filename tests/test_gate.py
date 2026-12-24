@@ -44,8 +44,8 @@ def test_hex_address_starting_with_a_letter_is_a_real_address():
         d = Device.parse(tok)
         assert (d.dclass, d.number) == (cls, num), tok
     prog = _rung("LD XA0", "OUT YB2")
-    assert "xDO_YB2 := xDI_XA0;" in emit_st(prog)
-    assert {r["legacy"] for r in map_io(prog)["mapping"]} == {"XA0", "YB2"}
+    assert "xDO_Y0B2 := xDI_X0A0;" in emit_st(prog)
+    assert {r["legacy"] for r in map_io(prog)["mapping"]} == {"X0A0", "Y0B2"}
 
 
 def test_malformed_device_is_a_finding_not_an_exception():
@@ -54,7 +54,7 @@ def test_malformed_device_is_a_finding_not_an_exception():
     prog = _rung("LD M0", "MOV K4X0 D0", "LD M1", "OUT Y0")
     assert "H9-UNKNOWN-OPERAND" in _codes(prog)
     st = emit_st(prog)
-    assert "(*UNMAPPED K4X0" in st and "xDO_Y0 := M1;" in st
+    assert "D0 := UNMAPPED_K4X0_as_word;" in st and "xDO_Y0 := M1;" in st
     assert lint_st(st)["ok"] is False
 
 
@@ -71,7 +71,7 @@ def test_system_devices_never_become_ordinary_memory():
     prog = _rung("LD M9012", "OUT Y0", "LD M0", "MOV D9008 D0")
     assert "H2-UNSUPPORTED-SPECIAL" in _codes(prog)
     st = emit_st(prog)
-    assert "UNMAPPED M9012" in st and "UNMAPPED D9008" in st
+    assert "UNMAPPED_M9012" in st and "UNMAPPED_D9008" in st
     assert "M9012 :" not in st and "D9008 :" not in st
     # D9008 is ordinary data memory on a Q CPU, SM400 is its always-ON
     q = _p("0 LD SM400\n1 MOV D9008 D0", dialect="melsec_q")
@@ -81,8 +81,8 @@ def test_system_devices_never_become_ordinary_memory():
 
 def test_index_modified_device_is_a_hole_not_a_fixed_address():
     st = emit_st(_rung("LD M0", "MOV D10Z D0", "MOV K1 R0V"))
-    assert "UNMAPPED D10Z index-modified" in st
-    assert "UNTRANSLATED: step 2" in st
+    assert "D0 := UNMAPPED_D10Z_index_modified;" in st
+    assert "UNTRANSLATED_S2 := TRUE;" in st
     assert "D10Z :" not in st and "R0V :" not in st
 
 
@@ -133,8 +133,8 @@ def test_nested_branches_are_accepted():
 def test_unknown_mnemonic_poisons_the_condition_after_it():
     # INV inverts the logic result; guessing "no effect" would be wrong
     st = emit_st(_rung("LD X0", "INV", "OUT Y0", "LD X1", "OUT Y1"))
-    assert "UNTRANSLATED: step 1" in st
-    assert "xDO_Y0 := (*UNMAPPED condition after step 1*);" in st
+    assert "UNTRANSLATED_S1 := TRUE;" in st
+    assert "xDO_Y0 := UNMAPPED_condition_after_S1;" in st
     assert "xDO_Y1 := xDI_X1;" in st
 
 
@@ -169,7 +169,7 @@ def test_register_pairs_are_read_and_written_whole():
     assert x["D5"]["write_count"] == 1 and x["D1"]["read_count"] == 1
     assert x["D23"]["write_count"] == 1
     # a 64-bit product has no faithful form here
-    assert "UNTRANSLATED: step 1" in emit_st(_rung("LD X0", "D* D0 D2 D4"))
+    assert "UNTRANSLATED_S1 := TRUE;" in emit_st(_rung("LD X0", "D* D0 D2 D4"))
 
 
 def test_fast_timer_range_is_flagged_on_a_series_only():
@@ -223,7 +223,7 @@ def test_h11_screens_the_description_that_lost_a_conflict():
         _refused(emit_st, prog)
         ext = _p("0 LD X0\n1 OUT Y0\n")
         syms, stats = load_symbols(f"X0,{a}\nX0,{b}\n", as_text=True)
-        merge_symbols(ext, syms, duplicates=stats["duplicates_in_file"])
+        merge_symbols(ext, syms, stats=stats)
         _refused(emit_st, ext)
 
 

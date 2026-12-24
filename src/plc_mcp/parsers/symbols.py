@@ -8,9 +8,13 @@ content:
   * delimiter per line: tab, comma or semicolon (quotes honoured), else the
     first whitespace run;
   * first field must look like a MELSEC device (X8B, M500, D279, ZR10...);
-    title rows, headers and junk are counted as skipped, never guessed at;
-  * encoding: UTF-8 (with or without BOM), then cp932 (Shift-JIS), then
-    latin-1 as a lossless last resort — the one used is reported.
+    title rows, headers and junk are never guessed at. They are kept as
+    skipped rows, which H9 reports and H11 screens;
+  * every filled field after the device belongs to the description: exports
+    can carry a label or a second language next to the comment;
+  * encoding: UTF-16 with BOM, UTF-8 (with or without BOM), then cp932
+    (Shift-JIS), then latin-1 as a lossless last resort — the one used is
+    reported.
 
 Merging never silently overwrites: when a device already has a comment
 (e.g. from an inline [SYMBOLS] section) and the external text differs, the
@@ -19,17 +23,26 @@ prog.meta["symbol_conflicts"] for the engineer.
 """
 from __future__ import annotations
 
+import codecs
 import csv
 import re
+import unicodedata
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
-from ..ir import Program
+from ..ir import Program, device_key
 
-_DEVICE_RX = re.compile(r"^[A-Z]{1,2}[0-9A-F]+$")   # incl. SM, SD, ZR
+# incl. SM, SD, ZR. A digit is required so that a header such as "FACE"
+# is no device; XA and YB are.
+_DEVICE_RX = re.compile(r"^(?=[XY]|.*\d)[A-Z]{1,2}[0-9A-F]+$")
 
 
 def decode_bytes(data: bytes) -> tuple[str, str]:
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            return data.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError:
+            pass
     for enc, label in (("utf-8-sig", "utf-8"), ("cp932", "cp932")):
         try:
             return data.decode(enc), label
@@ -61,26 +74,44 @@ def load_symbols(source: Union[str, Path], as_text: bool = False
     else:
         text, encoding = str(source), "text"
     symbols: dict[str, str] = {}
-    skipped, duplicates = 0, []
+    empty = 0
+    skipped: list[str] = []
+    duplicates = []
     for line in text.splitlines():
         if not line.strip():
             continue
         f = _fields(line)
-        dev = f[0].upper() if f else ""
-        comment = f[1] if len(f) > 1 else ""
-        if not _DEVICE_RX.match(dev) or not comment:
-            skipped += 1
+        dev = unicodedata.normalize("NFKC", f[0]).upper() if f else ""
+        comment = " | ".join(dict.fromkeys(x for x in f[1:] if x))
+        if not _DEVICE_RX.match(dev):
+            skipped.append(line.strip())
             continue
+        if not comment:                  # a device nobody described
+            empty += 1
+            continue
+        dev = device_key(dev)
         if symbols.setdefault(dev, comment) != comment:
             duplicates.append({"device": dev, "kept": symbols[dev],
                                "external": comment})
-    return symbols, {"loaded": len(symbols), "skipped_rows": skipped,
-                     "encoding": encoding, "duplicates_in_file": duplicates}
+    if not symbols and not empty and text.strip():
+        raise ValueError(
+            "no device comments found in the symbol list. Expected one "
+            "device per line, such as 'X10,pump start'. First line: "
+            f"{text.strip().splitlines()[0][:80]!r}. For a file, check the "
+            "path option (source_is_path)")
+    return symbols, {"loaded": len(symbols), "skipped_rows": len(skipped),
+                     "encoding": encoding, "duplicates_in_file": duplicates,
+                     "skipped_text": skipped}
 
 
 def merge_symbols(prog: Program, symbols: dict[str, str],
-                  source: str = "external", duplicates=()) -> list[dict]:
-    """`duplicates` is stats["duplicates_in_file"] from load_symbols."""
+                  source: str = "external",
+                  stats: Optional[dict] = None) -> list[dict]:
+    """`stats` is the second result of load_symbols."""
+    stats = stats or {}
+    rows = stats.get("skipped_text", [])
+    if rows:
+        prog.meta.setdefault("skipped_symbol_rows", []).extend(rows)
     conflicts = prog.meta.setdefault("symbol_conflicts", [])
     new = []
     for dev, comment in symbols.items():
@@ -92,7 +123,7 @@ def merge_symbols(prog: Program, symbols: dict[str, str],
                  "source": source}
             conflicts.append(c)
             new.append(c)
-    for d in duplicates:
+    for d in stats.get("duplicates_in_file", []):
         c = {**d, "source": source}
         conflicts.append(c)
         new.append(c)
