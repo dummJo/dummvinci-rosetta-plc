@@ -5,9 +5,9 @@ description = "Deterministic PLC migration to CODESYS-family and Siemens targets
 readme = "README.md"
 requires-python = ">=3.10"
 # server.py targets mcp 2.x (MCPServer) and falls back to the 1.x FastMCP
-# import. 1.14 is the oldest 1.x that registers these tools (bisected: 1.13.1
-# and earlier fail); CI tests both the 1.14.0 floor and the latest 2.x.
-dependencies = ["mcp>=1.14,<3", "pydantic>=2.0"]
+# import. 1.22 is the oldest 1.x that imports with pydantic 2.14 (1.21 and
+# earlier use a pydantic internal that is gone); CI tests it and the latest 2.x.
+dependencies = ["mcp>=1.22,<3", "pydantic>=2.0"]
 
 [project.optional-dependencies]
 # XSD validation of emitted PLCopen XML (rosetta-plc validate-xml)

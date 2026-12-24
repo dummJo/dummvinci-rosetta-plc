@@ -11,7 +11,7 @@ import threading
 
 from _util import ROOT, SAMPLES, SRC, run_module
 
-# negotiable via the initialize handshake by every supported mcp (>=1.14, 2.x)
+# negotiable via the initialize handshake by every supported mcp (>=1.22, 2.x)
 PROTOCOL = "2025-06-18"
 WRITE_TOOLS = {"plc_export_project", "plc_build_project"}
 READ_ONLY_TOOLS = {
