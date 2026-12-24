@@ -7,7 +7,6 @@ import csv
 import io
 import json
 import re
-import unicodedata
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -93,19 +92,6 @@ class EngineeringError(ValueError):
     pass
 
 
-def safety_forms(text: str) -> list[str]:
-    """Return the text, its NFKC form for full-width and half-width input, and ASCII word forms.
-
-    Keep the unsplit word form for names such as A2B.
-    """
-    folded = unicodedata.normalize("NFKC", text)
-    # Decompose accents so that they end a word instead of hiding its last letter.
-    plain = unicodedata.normalize("NFKD", text.translate({0x0130: "i", 0x0131: "i"}))
-    words = " ".join(re.findall(r"[A-Za-z0-9]+", plain))
-    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])", " ", words)
-    return [text, folded, words, split, re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", split)]
-
-
 def collect_tags(project: Project) -> dict[str, Tag]:
     tags = {}
     names = [project.name, *(tag.name for tag in project.tags)]
@@ -114,7 +100,7 @@ def collect_tags(project: Project) -> dict[str, Tag]:
         *(text for widget in project.display.widgets
           for text in (widget.title, widget.alias, widget.unit or "")),
     ]
-    if _safety_category(*(form for text in names + labels for form in safety_forms(text))):
+    if _safety_category(*names, *labels):
         raise EngineeringError("H11: safety-related scope requires the certified engineering workflow.")
     for name in names:
         if name.upper() in RESERVED:

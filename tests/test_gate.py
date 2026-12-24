@@ -191,12 +191,16 @@ def test_h11_sees_through_naming_styles_and_languages():
                  "LOAD_MOMENT", "GuardDoor", "Guard-Door", "watch_dog",
                  "F_DI", "ENABLE_SWITCH", "ＥＭＧ stop", "非常停止",
                  "過負荷", "ｲﾝﾀｰﾛｯｸ", "インターロック", "tombol darurat",
-                 "PENGAMAN_PINTU", "beban lebih motor"):
+                 "PENGAMAN_PINTU", "beban lebih motor",
+                 "ESTOP1", "ESTOPReset", "M1estop", "WDT2", "LMIAlarm",
+                 "A2B_Switch", "MyESTop", "E/STOP", "E\u2013STOP",
+                 "EMG\u0301", "EM\u01f4", "ﾗｲﾄｶｰﾃﾝ"):
         prog = _with_symbol(text)
         assert flag_semantics(prog)["summary"]["safety_boundary"], text
         assert _refused(emit_st, prog) == ["H11-SAFETY-BOUNDARY"], text
     for text in ("brake release", "limit switch", "SILO level", "reset",
-                 "conveyor run", "stop lamp"):
+                 "conveyor run", "stop lamp", "TestOperation",
+                 "RequestOpen", "StorageLevel", "Pump2Run"):
         assert not flag_semantics(
             _with_symbol(text))["summary"]["safety_boundary"], text
 

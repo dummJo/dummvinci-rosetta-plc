@@ -1,3 +1,6 @@
+//! Behaviour of the portable compiler on the shared samples.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use rosetta_engineering::{BuildOptions, Project, TRADEMARK, Vendor, build_project, object};
 
 fn example() -> Project {
@@ -99,6 +102,8 @@ fn recognizes_embedded_safety_names() {
         "E/STOP",
         "SAFE\u{1c}TORQUE",
         "EMG\u{301}",
+        "EM\u{1f4}",
+        "ﾗｲﾄｶｰﾃﾝ",
         "E\u{17f}TOP",
         "OVERHO\u{130}ST",
         // The naming styles and languages in tests/test_gate.py.

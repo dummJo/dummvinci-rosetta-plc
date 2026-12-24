@@ -58,6 +58,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from functools import lru_cache
 from importlib.resources import files
 from typing import Any
 
@@ -82,20 +83,37 @@ _SAFETY_PATTERNS: list[tuple[str, str]] = [
 _SAFETY_RX = [(re.compile(p, re.IGNORECASE), cat) for p, cat in _SAFETY_PATTERNS]
 
 
+def safety_forms(text: str) -> list[str]:
+    """The spellings to screen: as written, NFKC for full-width and
+    half-width input, and ASCII words split at case and digit changes.
+
+    \\b alone sees no word start in EMERGENCY_STOP, ESTOP1 or ESTOPReset.
+    The unsplit words stay in the list for names such as A2B.
+    rust/src/routine.rs builds the same forms.
+    """
+    folded = unicodedata.normalize("NFKC", text)
+    # Decompose accents so that they end a word instead of hiding its last
+    # letter; the dotted and dotless i have no decomposition to ASCII.
+    plain = unicodedata.normalize(
+        "NFKD", text.translate({0x0130: "i", 0x0131: "i"}))
+    words = " ".join(re.findall(r"[A-Za-z0-9]+", plain))
+    split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])"
+                   r"|(?<=[0-9])(?=[A-Za-z])", " ", words)
+    acronym = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", split)
+    return [text, folded, words, split, acronym]
+
+
+@lru_cache(maxsize=65536)
+def _text_category(text: str) -> str | None:
+    forms = list(dict.fromkeys(safety_forms(text)))
+    return next((cat for rx, cat in _SAFETY_RX
+                 if any(rx.search(form) for form in forms)), None)
+
+
 def _safety_category(*texts: str) -> str | None:
-    """First safety category any text matches. Each text is screened as
-    written and again with word separators normalised, because \\b does not
-    see a word start inside EMERGENCY_STOP, GuardDoor or full-width text."""
-    for text in texts:
-        if not text:
-            continue
-        folded = unicodedata.normalize("NFKC", text)
-        spaced = re.sub(r"[_\-]+", " ", folded)
-        split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", spaced)
-        for rx, cat in _SAFETY_RX:
-            if any(rx.search(t) for t in (text, folded, spaced, split)):
-                return cat
-    return None
+    """First safety category any text matches."""
+    return next((cat for text in texts if text
+                 for cat in [_text_category(text)] if cat), None)
 
 
 def _flag(code: str, severity: str, step: int, detail: str,
