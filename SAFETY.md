@@ -23,12 +23,20 @@ only the comment hides the function from H11 and is not a handoff.
 ## What H11 reads, and what it cannot see
 
 Detection relies on words. It reads device comments, the symbol table, line
-comments, and program, project and routine names, in English, Indonesian and
-Japanese. It also splits joined names such as `EMERGENCY_STOP` or
+comments, section headers, symbol rows and lines it cannot parse, and
+program, project, routine, library and file names, in English, Indonesian and
+Japanese. A description also counts when the listing reaches the device
+without naming it: the rest of a `BMOV` range, the bits of `K1M0`, the upper
+word of a 32-bit result, or anything an index register could reach. It also splits joined names such as `EMERGENCY_STOP` or
 `ESTOPReset`. The vocabulary is in
 `src/plc_mcp/analysis/safety_patterns.json`, shared by the Python and Rust
 tools. Add project vocabulary when needed; never narrow a pattern to silence
 a finding.
+
+A safety device that is described but never used gives
+`H11-DESCRIBED-NOT-USED`. The draft is written, and the finding asks where
+its logic runs: another program, hard wiring, or a part missing from the
+export.
 
 A safety chain without comments looks like any other rung. When descriptions
 are missing the verdict says `H11 SCREENING INCOMPLETE`. In either case, a

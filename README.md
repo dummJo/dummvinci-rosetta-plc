@@ -113,7 +113,7 @@ Then talk to it as you would to a colleague at the panel:
 | Build | `plc_list_targets`, `plc_export_project`, `plc_build_project`, `plc_build_engineering_project` |
 | Check | `plc_lint_st`, then the vendor IDE |
 
-Only `plc_export_project` and `plc_build_project` write to disk, into the directory you name. Rosetta reads a file only when a call or a build config names it. Everything here also works without an assistant, through the `rosetta-plc` command.
+Only `plc_export_project` and `plc_build_project` write to disk, into the directory you name. Rosetta reads a file only when a call or a build config names it. Without an assistant, the `rosetta-plc` command covers `targets`, `analyze`, `build` and `validate-xml`.
 
 CODESYS has its own MCP server, and a community one exists for TIA Portal. Rosetta drafts, they import and compile. [IDE hand-off](docs/IDE-HANDOFF.md) shows how to pair them, and where each one stops.
 
@@ -182,20 +182,20 @@ These are the places where a faithful-looking translation goes wrong. Each findi
 | H4 | `MC`/`MCR` zone: coils drop out when the zone opens | Major |
 | H5 | Index registers | Major |
 | H6 | `TO`/`FROM` to a special module | Blocker |
-| H7 | `CJ`: skipped coils keep their last state | Major |
+| H7 | `CJ`: skipped coils keep their last state. `CALL`/`RET`: a subroutine | Major to blocker |
 | H8 | Two `OUT` coils on one device: scan order decides | Major |
-| H9 | Damaged or unknown source text | Major to blocker |
-| H10 | Wide `RST` or `FMOV K0` | Major |
-| H11 | A safety function | Blocker, no code |
+| H9 | Damaged or unknown source text, steps missing or out of order, code after `END` | Minor to blocker |
+| H10 | Block copy and fill: `BMOV`, `FMOV` | Major |
+| H11 | A safety function, or descriptions too thin to rule one out | Major to blocker, blocker writes no code |
 | H12 | 32-bit results that use the next register | Major |
 | H13 | Pulse instructions such as `MOVP` | Minor |
 | H14 | `T200` to `T255` on A series: 10 ms by default, not 100 ms | Major |
 
 ### When it puts the pen down
 
-Rosetta refuses to write code when the listing is damaged: a line it cannot read, an instruction without its operand, an `ANB` with nothing to join. It also refuses when any comment, symbol or name points to a safety function. One refused program withholds the code of the whole project, because a project with a program missing looks complete.
+Rosetta refuses to write code when the listing is damaged: a line it cannot read, an instruction without its operand, an `ANB` with nothing to join, code after `END`. It also refuses when any comment, symbol or name points to a safety function. One refused program withholds the code of the whole project, because a project with a program missing looks complete.
 
-An unknown mnemonic does not stop the draft. It leaves a hole that the IDE compiler rejects, so it cannot slip through as plausible logic.
+An instruction it cannot translate does not stop the draft. In its place stands a name that nobody declares, such as `UNTRANSLATED_S120` or `UNMAPPED_D10Z_index_modified`. A compiler has to stop there, so the gap cannot slip through as plausible logic.
 
 ## Folio V: Portable routines
 
@@ -238,7 +238,7 @@ It works on words. A safety chain with no comments looks like any other rung, so
 
 | Claim | Evidence | Status |
 | --- | --- | --- |
-| The translator keeps MELSEC meaning for the supported instructions | Automated tests on synthetic samples | Tested |
+| The translator keeps MELSEC meaning for contacts, blocks, coils, timers, counters, compares and 16-bit arithmetic | Random programs run through [two simulators](tests/test_oracle.py), one for the list and one for the draft, and compared after every scan. Both simulators are ours, written from the manuals | Tested |
 | The PLCopen file is well-formed | Validated against the official TC6 v2.01 schema | Tested |
 | It imports and compiles in Automation Builder, CODESYS V3.5 or TwinCAT | None yet | **Open** |
 | The SCL source compiles in TIA Portal V12 to V21.1 | Written to the published rules; run in no release | **Open** |

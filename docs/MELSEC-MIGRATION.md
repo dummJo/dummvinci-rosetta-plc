@@ -37,13 +37,13 @@ Review the parse summary, including unparsed lines, before proceeding.
 | H2 | Special relays and system devices | Map each to a constant, startup behaviour or a target system function. Devices without a known equivalent leave a hole in the draft. | Minor to blocker |
 | H3 | A-series accumulator `A0` or `A1` | Rewrite the arithmetic with explicit variables and verify the result. | Major |
 | H4 | `MC/MCR` master-control zone | Verify what happens to coils and timers when the zone disengages. Preserve that behavior in the target logic. | Major |
-| H5 | Index register `V` | Map the indexed access to the target data structure and verify bounds. | Major |
+| H5 | Index register `V` or `Z` | Map the indexed access to the target data structure and verify bounds. | Major |
 | H6 | `TO/FROM` special-module buffer | Design the equivalent communication path for the target network, including legacy OPCN-1 cases. | Blocker |
-| H7 | `CJ` conditional jump | Verify the effect on execution order and any coils that retain their state when logic is skipped. | Major |
+| H7 | `CJ` conditional jump, `CALL`/`RET` subroutine | Verify the effect on execution order and any coils that retain their state when logic is skipped. Convert a subroutine to its own POU. | Major to blocker |
 | H8 | Multiple `OUT` coils for one device | Review scan order and assign write ownership. | Major |
-| H9 | Unknown mnemonic, unreadable line, missing operand, broken `ANB`/`ORB`/`MPS` stack | Compare with the original export. Damaged source blocks the draft; an unknown mnemonic leaves a hole that does not compile. | Major to blocker |
-| H10 | Wide `RST` or `FMOV K0` | Verify the affected range, trigger, and initial values. | Major |
-| H11 | Safety marker | Refer the function for safety review. No code is written. | Blocker |
+| H9 | Unknown mnemonic, unreadable line, missing operand, constant out of range, broken `ANB`/`ORB`/`MPS` stack, code after `END`, step numbers missing or out of order | Compare with the original export. Damaged source blocks the draft; an unknown mnemonic leaves an undeclared name. | Minor to blocker |
+| H10 | Block copy or fill (`BMOV`, `FMOV`) | Verify the range, trigger, and initial values, then write an array copy or fill. | Major |
+| H11 | Safety marker | Refer the function for safety review. No code is written. Two lesser findings ask for missing descriptions, and for a described safety device that the listing never uses. | Major to blocker |
 | H12 | Result or operand that uses two registers (`*`, `/`, `D+`, `DMOV`) | Check every other use of the upper word, then decide whether to declare the pair as one `DINT`. | Major |
 | H13 | Pulse instruction (`MOVP`, `INCP`) | Confirm the behaviour when the condition is already ON in the first scan. | Minor |
 | H14 | `T200` to `T255` on A series | Read the timer base from the PLC parameters: 10 ms by default, 100 ms for `T0` to `T199`. | Major |
@@ -53,9 +53,30 @@ Review the parse summary, including unparsed lines, before proceeding.
 The severity in the table is the usual one. The register of your program is
 authoritative, because some codes rise to blocker in specific cases.
 
-Rungs under H1 and inside an H4 zone are still written, with their TODO
-marker. They compile, and that is why the register must be closed before the
-draft is used: the compiler will not remind you.
+Two kinds of gap look different in the draft:
+
+- **Not translated.** The draft uses a name that nobody declares:
+  `UNTRANSLATED_S<step>` for an instruction, `UNMAPPED_<device>_<use>` for an
+  operand. The project cannot compile until you replace it. This covers
+  `MC`, `CJ`, `CALL`, `TO`, `FROM`, `BMOV`, `FMOV`, indexed devices and
+  unknown mnemonics.
+- **Translated, but your decision.** Rungs under H1 and the networks inside
+  an H4 zone are written with a TODO marker. They compile, and that is why the
+  register must be closed before the draft is used: the compiler will not
+  remind you.
+
+## How counters and shared conditions are written
+
+A MELSEC counter stops at its preset and keeps its contact until `RST`, even
+when the preset register changes afterwards. The IEC `CTU` block does neither,
+so a counter becomes three variables: `<name>_CV`, `<name>_Q` and `<name>_CU`
+for the coil. `RST` clears all three, so an input that is still ON counts
+again. The manual text we read says this for Q CPUs. Confirm it for A CPUs.
+[VERIFY]
+
+When one network drives several outputs and an early output changes a device
+that the condition reads, the condition is stored first, in a local variable
+`xS<step>`. The old controller evaluates the condition once as well.
 
 ## Migrate and verify
 

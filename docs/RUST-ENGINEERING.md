@@ -31,7 +31,7 @@ artifacts from the result.
 
 Call `plc_build_engineering_project` with the same `project` object used by
 the Python MCP tool. The [sample specification](../samples/engineering/pump_status.json)
-shows the input. Run `rosetta-engineering schema` to inspect the JSON Schema
+shows the input. Run `target/release/rosetta-engineering schema` to inspect the JSON Schema
 advertised to the client.
 
 For a smaller MCP response, set

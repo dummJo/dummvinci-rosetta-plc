@@ -66,7 +66,7 @@ CODESYS 4 is a separate product, not the next CODESYS V3.5. A device project can
 
 1. Create a device project in CODESYS 4 and commit it to version control.
 2. Copy the files into the `<application>.iecapp^` folder of the project.
-3. `Libraries.json`: reference `Standard`, then run Resolve Libraries. The generated code calls `Standard.TON`, `Standard.CTU` and `Standard.R_TRIG`, because unqualified library access is off by default there.
+3. `Libraries.json`: reference `Standard`, then run Resolve Libraries. The generated code calls `Standard.TON` and `Standard.R_TRIG`, because unqualified library access is off by default there.
 4. `TaskConfiguration.json`: add each POU listed under `main_pous` in `MANIFEST.json` to `calls` of a cyclic task.
 5. Compile in the IDE or on the command line. An assistant with shell access can run this command and read the errors, no vendor MCP server needed:
 
@@ -94,7 +94,7 @@ The text avoids everything we found to differ between releases:
 | Exports up to V14 SP1 write `OriginalPartName`, from V15 `InstructionName`. Before V15, a source with a pinned instruction version changed the whole program to that version ([V15 readme](https://cache.industry.siemens.com/dl/files/566/109752566/att_937283/v1/ReadMe_STEP7_WinCC_V15_enUS.pdf), p. 47) | Names no instruction version. `TON_TIME` uses the version set in the project |
 | `R_TRIG` and `F_TRIG` exist on S7-1200 from firmware V4.0 (S7-1200 Easy Book, 03/2014) | Stores the last scan in a Bool |
 | V20 and V21.1 read Unicode sources with BOM. The Openness manuals for V15 and V16 mention ASCII only | Plain ASCII. UTF-8 with BOM only if a comment holds other characters |
-| V21.1 rules for source files ask for `//` comments | Uses `//`, except for `(*UNMAPPED ...*)` holes, which need your decision anyway |
+| V21.1 rules for source files ask for `//` comments | Uses `//`, except for `(*TODO [H3] ...*)` beside an accumulator, which needs your decision anyway |
 
 If your device comments are in Japanese or another non-ASCII script and the project is older than V20, set `"ide_version": "V16"` (your release) in the project config. The comments are then written as escapes such as `\u5165` and `IMPORT.md` says so.
 

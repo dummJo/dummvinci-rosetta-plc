@@ -47,7 +47,9 @@ assignment order on each scan and carries no state between scans.
 
 Call `plc_build_engineering_project` with `{"project": {...}}`. MCP returns
 file names and contents in memory. For a repeatable build, run
-`rosetta-engineering build SPEC --output DIR` with a new output directory.
+`rosetta-engineering SPEC --output DIR` with a new output directory. That is
+the Python command. The Rust binary of the same name takes a subcommand:
+`target/release/rosetta-engineering build SPEC --output DIR`.
 Keep the source specification, generated diff, and generator version in
 the project review. [Native Rust CLI and MCP setup](RUST-ENGINEERING.md)
 
