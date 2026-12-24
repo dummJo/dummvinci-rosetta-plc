@@ -1,0 +1,16 @@
+DummVinci Rosetta PLC
+Copyright (c) 2026 Adam Muhammad (dummJo / DummVinci)
+
+Author and copyright holder: https://github.com/dummJo
+Source repository:           https://github.com/dummJo/dummvinci-rosetta-plc
+
+This file records authorship. It changes nothing in LICENSE.
+
+Copyright stays with the author. The MIT License in this repository gives
+others permission to use the code on the condition that the copyright notice
+and the license text stay in every copy or substantial portion. It does not
+transfer ownership, and it grants no rights to the DummVinci name or artwork
+as a brand.
+
+Third-party material keeps its own terms, for example the PLCopen TC6 schema
+described in src/plc_mcp/schemas/, Python packages and Cargo crates.

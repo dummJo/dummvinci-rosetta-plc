@@ -28,7 +28,7 @@ from plc_mcp.server import main
 if __name__ == "__main__":
     main()
 '''
-FILES = ("pyproject.toml", "README.md", "SAFETY.md", "LICENSE")
+FILES = ("pyproject.toml", "README.md", "SAFETY.md", "LICENSE", "NOTICE")
 SUFFIXES = {".py", ".json", ".xsd", ".md"}
 
 

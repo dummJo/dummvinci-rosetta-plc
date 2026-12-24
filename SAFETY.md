@@ -10,13 +10,29 @@ engineer.
 | Workflow | Behavior when H11 triggers |
 | --- | --- |
 | Portable engineering builder | Rejects the specification when it detects a supported safety marker in the program name, tag names, or HMI labels. |
-| MELSEC migration | Records `H11-SAFETY-BOUNDARY` as a blocker. The legacy ST emitter can still return draft text with a `SAFETY BOUNDARY HIT` banner and TODO markers. Stop the migration path for the flagged function and refer it for safety review. |
+| MELSEC migration | Records `H11-SAFETY-BOUNDARY` as a blocker and refuses every form of code for that program: ST, SCL, PLCopen XML and the project bundle. Analysis and the report stay available for the handoff. |
 
-Detection relies on names and symbols. It covers markers for emergency
-stops, safe torque off, guard interlocks, watchdogs, load-moment protection,
-anti-two-block, overhoist, overspeed, and related functions. A result
-without H11 does not establish the safety classification of the logic.
-Keep the checks in `_SAFETY_PATTERNS` and add project vocabulary when needed.
+Refusal covers more than the rung that carries the marker. One program with
+H11 withholds the code of the whole bundle: `MANIFEST.json` says
+`"code_emitted": false`, `EMISSION_REFUSED.md` names the findings, and
+`rosetta-plc build` ends with exit code 3. There is no override. Once
+the responsible safety engineer has taken over the function, remove its rungs
+from the export, record where they went, and run the build again. Deleting
+only the comment hides the function from H11 and is not a handoff.
+
+## What H11 reads, and what it cannot see
+
+Detection relies on words. It reads device comments, the symbol table, line
+comments, and program, project and routine names, in English, Indonesian and
+Japanese. It also splits joined names such as `EMERGENCY_STOP` or
+`ESTOPReset`. The vocabulary is in
+`src/plc_mcp/analysis/safety_patterns.json`, shared by the Python and Rust
+tools. Add project vocabulary when needed; never narrow a pattern to silence
+a finding.
+
+A safety chain without comments looks like any other rung. When descriptions
+are missing the verdict says `H11 SCREENING INCOMPLETE`. In either case, a
+result without H11 does not establish the safety classification of the logic.
 
 ## Refer safety functions for review
 
