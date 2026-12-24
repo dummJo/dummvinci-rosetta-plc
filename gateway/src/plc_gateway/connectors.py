@@ -66,7 +66,11 @@ def read_s7(target: S7, tags: list[str]) -> list[Reading]:
                 result.append(Reading(value))
             except (RuntimeError, struct.error, IndexError):
                 result.append(Reading(error="s7_read_failed"))
-    return result
+                # The low 20 bits hold TCP and ISO errors. Snap7 does not match replies to
+                # requests, so after a timeout the next read can return the late value.
+                if client.get_last_error() & 0xFFFFF:
+                    break
+    return result + [Reading(error="s7_read_failed")] * (len(tags) - len(result))
 
 
 def read_modbus(target: Modbus, tags: list[str]) -> list[Reading]:
@@ -93,11 +97,12 @@ def read_modbus(target: Modbus, tags: list[str]) -> list[Reading]:
                     words = words[::-1]
                 data = struct.pack(f">{count}H", *words)
                 result.append(Reading(struct.unpack(fmt, data)[0]))
-            except (ModbusException, OSError, struct.error):
-                result.append(Reading(error="modbus_read_failed"))
+            except (ModbusException, OSError):
+                # A lost link would otherwise hold the controller lock for one timeout per tag.
+                break
     finally:
         client.close()
-    return result
+    return result + [Reading(error="modbus_read_failed")] * (len(tags) - len(result))
 
 
 def read_opcua(target: OpcUa, tags: list[str]) -> list[Reading]:
@@ -130,7 +135,7 @@ def read_opcua(target: OpcUa, tags: list[str]) -> list[Reading]:
         return [
             Reading(item.Value.Value, source_timestamp=item.SourceTimestamp)
             if item.StatusCode.is_good() and item.Value is not None
-            else Reading(error="opc_ua_bad_value")
+            else Reading(error="opc_ua_uncertain_value" if item.StatusCode.is_uncertain() else "opc_ua_bad_value")
             for item in values
         ]
     finally:

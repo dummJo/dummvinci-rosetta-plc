@@ -17,6 +17,11 @@ from plc_gateway.rest import create_app
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def wire(model):
+    """Read SDK results by protocol field name. MCP SDK 1.x and 2.x name the attributes differently."""
+    return model.model_dump(mode="json", by_alias=True)
+
+
 def test_api_demo():
     client = TestClient(create_app(Gateway(load_config(ROOT / "config.demo.toml"))))
     assert [item["brand"] for item in client.get("/v1/controllers").json()] == [
@@ -124,14 +129,15 @@ def test_mcp_stdio():
                 }}, progress_callback=collect)
                 assert [step for step, _, _ in progress] == [1, 2]
                 assert all(total == 2 and message.startswith("DummVinci™") for _, total, message in progress)
-                assert not result.isError
-                assert result.structuredContent["tags"][0]["value"] == 3.25
+                result = wire(result)
+                assert not result["isError"]
+                assert result["structuredContent"]["tags"][0]["value"] == 3.25
                 progress.clear()
                 error = await session.call_tool("plc_read_tags", {"request": {
                     "controller": "absent", "tags": ["pressure_bar"],
                 }}, progress_callback=collect)
                 assert progress[-1][2] == "DummVinci™ | PLC tag read failed"
-                assert error.isError
+                assert wire(error)["isError"]
                 assert "unknown_controller" in error.content[0].text
 
     asyncio.run(round_trip())

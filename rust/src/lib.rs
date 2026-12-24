@@ -3,7 +3,7 @@
 mod model;
 mod routine;
 
-pub use model::{BuildError, BuildOptions, Project, Vendor};
+pub use model::{BuildError, BuildOptions, Project, Vendor, object};
 use routine::{SymbolTable, parse_body};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};

@@ -9,7 +9,7 @@ use rmcp::{
     service::RequestContext,
     tool, tool_handler, tool_router,
 };
-use rosetta_engineering::{BuildOptions, Project, TRADEMARK, Vendor, build_project};
+use rosetta_engineering::{BuildOptions, Project, TRADEMARK, Vendor, build_project, object};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
@@ -51,6 +51,7 @@ enum Command {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct BuildRequest {
+    #[serde(deserialize_with = "object")]
     project: Project,
     #[serde(default)]
     options: BuildOptions,
@@ -165,7 +166,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             target,
             no_hmi,
         } => {
-            let project: Project = serde_json::from_reader(fs::File::open(spec)?)?;
+            let text = fs::read(spec)?;
+            let mut input = serde_json::Deserializer::from_slice(&text);
+            let project: Project = object(&mut input)?;
+            input.end()?;
             let options = BuildOptions {
                 targets: (!target.is_empty()).then_some(target),
                 include_hmi: !no_hmi,
