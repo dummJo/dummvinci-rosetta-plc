@@ -13,7 +13,8 @@ from pathlib import Path
 from _util import ROOT, SAMPLES, SRC, run_module, skip
 
 from plc_mcp.build import (BuildError, EXIT_BLOCKERS, EXIT_SAFETY,
-                           build_from_config)
+                           build_from_config, build_programs)
+from plc_mcp.parsers.melsec import parse_melsec_il
 
 
 def _cfg(tmp, programs=None, **over):
@@ -67,6 +68,24 @@ def test_build_bundle_layout_and_manifest_hashes():
         imp = (out / "IMPORT.md").read_text()
         assert "Automation Builder" in imp
         assert "I/O channel overlap" in imp      # two programs, one profile
+
+
+def test_open_names_are_listed_for_every_code_format():
+    il = "0 LD X0\n1 MOV K0 T0\n2 LD X1\n3 OUT Y0\n4 END\n"
+    clean = "0 LD X1\n1 OUT Y0\n2 END\n"
+    for target, src in (("abb_ac500_v3", "st/"), ("codesys_v4", "codesys4/"),
+                        ("siemens_tia", "scl/")):
+        for text, want in ((il, ["UNTRANSLATED_S1"]), (clean, [])):
+            with tempfile.TemporaryDirectory() as tmp:
+                prog = parse_melsec_il(text, name="P1")
+                prog.symbols["X1"] = "UNMAPPED_NOTE"      # comment only
+                res = build_programs([prog], target=target, output_dir=tmp)
+                found = res.manifest["open_names"]
+                assert [n for v in found.values() for n in v] == want, found
+                assert all(k.startswith(src) for k in found), found
+                note = (Path(tmp) / "IMPORT.md").read_text("utf-8")
+                assert all(f"`{n}`" in note for n in want), note
+                assert ("None. Any error" in note) == (not want), note
 
 
 def test_per_program_io_profile_removes_overlap_warning():

@@ -241,9 +241,23 @@ def _iomap_csv(io_map: dict, model: Optional[ProjectModel],
     return buf.getvalue()
 
 
+_COMMENT_RX = re.compile(r"\(\*.*?\*\)|//[^\n]*", re.S)
+_OPEN_NAME_RX = re.compile(r"\b(?:UNTRANSLATED|UNMAPPED)_\w+")
+
+
+def _open_names(files: dict[str, str]) -> dict[str, list[str]]:
+    """Undeclared names per source file: the errors a compiler must show."""
+    found = {rel: sorted(set(_OPEN_NAME_RX.findall(
+                 _COMMENT_RX.sub(" ", files[rel]))))
+             for rel in sorted(files)
+             if rel.startswith(("st/", "scl/", "codesys4/"))}
+    return {rel: names for rel, names in found.items() if names}
+
+
 def _import_md(model: ProjectModel, libraries: list[dict],
                shared_io: bool = False, ide_version: Optional[str] = None,
-               escaped: tuple[str, ...] = ()) -> str:
+               escaped: tuple[str, ...] = (),
+               open_names: Optional[dict[str, list[str]]] = None) -> str:
     t = model.target
     lines = [f"# Import checklist — {model.options.project_name}", "",
              f"Target profile: **{t.id}** — {t.vendor}, {t.platform}",
@@ -275,6 +289,16 @@ def _import_md(model: ProjectModel, libraries: list[dict],
                   "the file header. It never goes online."]
     lines += ["", "## POUs to assign to a cyclic task", ""]
     lines += [f"- `{n}`" for n in model.main_pous]
+    lines += ["", "## Names the compiler must reject", ""]
+    if open_names:
+        lines += ["Each one stands for something that was not translated. "
+                  "Write that part by hand. Any other error points to the "
+                  "IDE setup or to a defect of this tool.", ""]
+        lines += [f"- `{rel}`: {', '.join(f'`{n}`' for n in names)}"
+                  for rel, names in open_names.items()]
+    else:
+        lines += ["None. Any error points to the IDE setup or to a "
+                  "defect of this tool."]
     lines += ["", "## Libraries", "",
               "| Library | Version | Required | Source | Purpose |",
               "|---|---|---|---|---|"]
@@ -437,6 +461,7 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
             "symbols_loaded": len(prog.symbols),
             "symbol_conflicts": len(prog.meta.get("symbol_conflicts", [])),
         }
+    open_names = _open_names(files)
     if model:
         all_libs = _merge_libraries(model, _project_libraries(libraries))
         files["libraries.json"] = json.dumps(
@@ -445,7 +470,8 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
         shared_io = len(programs) > 1 and not all(
             "io_profile" in p.meta for p in programs)
         files["IMPORT.md"] = _import_md(model, all_libs, shared_io,
-                                        ide_version, tuple(escaped))
+                                        ide_version, tuple(escaped),
+                                        open_names)
     else:
         files["EMISSION_REFUSED.md"] = _refused_md(refused)
     safety_boundary = any(s["safety_boundary"]
@@ -471,6 +497,7 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
         "programs": programs_meta,
         "main_pous": model.main_pous if model else [],
         "code_emitted": model is not None,
+        "open_names": open_names,
         "refused": refused,
         "safety_boundary": safety_boundary,
         "exit_code": code,

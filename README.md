@@ -196,7 +196,7 @@ These are the places where a faithful-looking translation goes wrong. Each findi
 
 Rosetta refuses to write code when the listing is damaged: a line it cannot read, an instruction without its operand, an `ANB` with nothing to join, code after `END`. It also refuses when any comment, symbol or name points to a safety function. One refused program withholds the code of the whole project, because a project with a program missing looks complete.
 
-An instruction it cannot translate does not stop the draft. In its place stands a name that nobody declares, such as `UNTRANSLATED_S120` or `UNMAPPED_D10Z_index_modified`. A compiler has to stop there, so the gap cannot slip through as plausible logic.
+An instruction it cannot translate does not stop the draft. In its place stands a name that nobody declares, such as `UNTRANSLATED_S120` or `UNMAPPED_D10Z_index_modified`. A compiler has to stop there, so the gap cannot slip through as plausible logic. `IMPORT.md` lists these names; any other compile error points to the IDE setup or to a defect of Rosetta.
 
 ## Folio V: Portable routines
 
