@@ -77,7 +77,8 @@ def check_cli(binary, project, artifacts):
             {**project, "tags": [list(tag.values()) for tag in project["tags"]]},
             list(project.values()),
             *({**project, "name": name} for name in (
-                *sorted(RESERVED), "Tank__Level", "Tank_", "ESTOP1", "ESTOPReset", "A2B_Switch")),
+                *sorted(RESERVED), "Tank__Level", "Tank_", "ESTOP1", "ESTOPReset", "A2B_Switch",
+                "INTERLOCKS", "EMERG_PB", "OverwindSwitch", "WATCHDOGTIMER")),
         ]
         invalid_alarm = copy.deepcopy(project)
         invalid_alarm["display"]["widgets"][0]["alarm_when"] = "false"

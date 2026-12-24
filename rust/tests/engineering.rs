@@ -90,6 +90,11 @@ fn recognizes_embedded_safety_names() {
         "eStop",
         "Emergency_Stop",
         "SafetyRelay2",
+        "INTERLOCKS",
+        "EMERG_PB",
+        "OverwindSwitch",
+        "GuardDoorClosed",
+        "WATCHDOGTIMER",
         "MyESTop",
     ] {
         let mut project = example();
