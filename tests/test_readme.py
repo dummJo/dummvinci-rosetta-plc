@@ -38,7 +38,7 @@ def test_every_tool_and_hazard_code_is_listed():
     names = {t.name for t in getattr(tools, "tools", tools)}
     assert set(re.findall(r"`(plc_\w+)`", README)) == names
     assert re.findall(r"^\| (H\d+) \|", README, re.M) == \
-        [f"H{n}" for n in range(1, 15)]
+        [f"H{n}" for n in range(1, 16)]
     assert f"![Version {__version__}](" in README
 
 

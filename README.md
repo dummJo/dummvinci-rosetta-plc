@@ -190,6 +190,7 @@ These are the places where a faithful-looking translation goes wrong. Each findi
 | H12 | 32-bit results that use the next register | Major |
 | H13 | Pulse instructions such as `MOVP` | Minor |
 | H14 | `T200` to `T255` on A series: 10 ms by default, not 100 ms | Major |
+| H15 | A timer preset of 0 or in a register, or a write to a current value (`MOV K0 T5`) | Minor to blocker |
 
 ### When it puts the pen down
 

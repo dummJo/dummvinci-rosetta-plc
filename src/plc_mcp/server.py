@@ -6,7 +6,7 @@ AC500 V3 first):
   plc_build_engineering_project  typed routine -> PLC and HMI drafts
   plc_parse_melsec          IL text export (+ device-comment CSV) -> IR
   plc_device_xref           IR -> cross-reference table
-  plc_flag_semantics        IR -> [VERIFY] assumption register (H1-H14)
+  plc_flag_semantics        IR -> [VERIFY] assumption register (H1-H15)
   plc_map_io                IR -> I/O channel mapping proposal
   plc_emit_st               IR -> draft single-POU IEC 61131-3 ST
   plc_emit_plcopen_xml      ST -> structured PLCopen TC6 POU

@@ -47,6 +47,7 @@ Review the parse summary, including unparsed lines, before proceeding.
 | H12 | Result or operand that uses two registers (`*`, `/`, `D+`, `DMOV`) | Check every other use of the upper word, then decide whether to declare the pair as one `DINT`. | Major |
 | H13 | Pulse instruction (`MOVP`, `INCP`) | Confirm the behaviour when the condition is already ON in the first scan. | Minor |
 | H14 | `T200` to `T255` on A series | Read the timer base from the PLC parameters: 10 ms by default, 100 ms for `T0` to `T199`. | Major |
+| H15 | Timer preset of 0 or in a register; write to a timer or counter current value | Find out what the old CPU did with a preset of 0: an A CPU never times out, a Q CPU at once. Check whether a preset register changes while the timer runs, because S7-1200/1500 keep the old preset until the next start. Write a changed current value by hand. | Minor to blocker |
 
 [H11 policy and safety handoff](../SAFETY.md)
 

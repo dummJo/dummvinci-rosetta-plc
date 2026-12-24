@@ -2,6 +2,8 @@
 left as a compiler-visible hole, and never turned into plausible code."""
 from __future__ import annotations
 
+import re
+
 from _util import run_module, sample
 
 from plc_mcp.analysis.iomap import map_io
@@ -9,6 +11,7 @@ from plc_mcp.analysis.report import generate_report
 from plc_mcp.analysis.semantics import EmissionRefused, flag_semantics
 from plc_mcp.analysis.xref import build_xref
 from plc_mcp.emitters.plcopen import emit_plcopen_xml, emit_scl, lint_st
+from plc_mcp.emitters.scl import emit_tia_scl
 from plc_mcp.emitters.st import emit_st
 from plc_mcp.ir import Device, DeviceClass
 from plc_mcp.parsers.melsec import parse_melsec_il
@@ -302,6 +305,36 @@ def test_xref_reads_presets_and_understands_block_writes():
     assert (d["D2"]["write_count"], d["D1"]["read_count"]) == (1, 1)
     never = x["summary"]["read_never_written"]
     assert "D12" not in never and "D15" in never
+
+
+
+def test_every_gap_in_a_draft_has_a_finding_of_major_or_worse():
+    """Each operand class in each operand place. An undeclared name without
+    a finding would only surface in the vendor IDE."""
+    words = ["D0", "R5", "A0", "V0", "Z0", "K5", "K-3", "H10", "HFFFF", "T0",
+             "C1", "D9000", "K4M0", "D5Z", "W10"]
+    bits = ["X0", "Y0", "M0", "L5", "T0", "C0", "S5", "M9036", "M9012"]
+    lines = [f"OUT {t} {w}" for t in ("T0", "C0", "T5Z") for w in words]
+    lines += [f"{m} {b}" for m in ("OUT", "SET", "RST", "PLS", "PLF")
+              for b in bits]
+    lines += [f"{m} {a} {b}" for m in ("MOV", "DMOV", "+", "D-")
+              for a in words for b in words]
+    lines += [f"{m} {w}" for m in ("INC", "DECP") for w in words]
+    drafts = 0
+    for line in lines + [f"AND{c} {a} {b}\n2 OUT Y1" for c in ("=", "D>")
+                         for a in words for b in words]:
+        prog = _p(f"0 LD X1\n1 {line}")
+        try:
+            st, scl = emit_st(prog), emit_tia_scl(prog)
+        except EmissionRefused:
+            continue
+        drafts += 1
+        code = re.sub(r"\(\*.*?\*\)|//[^\n]*", "", st + scl, flags=re.S)
+        if "UNMAPPED_" in code or "UNTRANSLATED_" in code:
+            assert any(f["severity"] != "MINOR"
+                       and not f["code"].startswith("H11")
+                       for f in flag_semantics(prog)["flags"]), (line, code)
+    assert drafts > 300, drafts
 
 
 if __name__ == "__main__":

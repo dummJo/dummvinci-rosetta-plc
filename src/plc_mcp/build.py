@@ -10,7 +10,7 @@ they need reproducible, reviewable output. A build writes:
                                       Expert); runs in the IDE, on a copy
     scl/FB_<PID>.scl                  TIA Portal target: replaces the three
                                       lines above
-    analysis/<PID>/flags.json         [VERIFY] register (H1..H14)
+    analysis/<PID>/flags.json         [VERIFY] register (H1..H15)
     analysis/<PID>/xref.json          device cross-reference
     analysis/<PID>/iomap.json|.csv    I/O mapping worksheet (GVL paths)
     analysis/<PID>/report.md          engineering-review report

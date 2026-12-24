@@ -333,6 +333,8 @@ def instruction_error(instr: Instruction) -> Optional[str]:
 
 def _constant_error(instr: Instruction) -> Optional[str]:
     """Constants outside the register width, or a preset outside 0..32767
+    (valid presets end at 32767: same manual, OUT, p. 5-14;
+    SH(NA)-080809ENG, OUT T and OUT C, p. 153 and 156).
     (16-bit K is -32768..32767, H is 0..FFFF; 32-bit forms double that:
     ACPU Programming Manual (Common Instructions), IB(NA)-66250, BIN data)."""
     op, name = instr.op, source_mnemonic(instr)
@@ -341,7 +343,8 @@ def _constant_error(instr: Instruction) -> Optional[str]:
     bits = 32 if wide else 16
     for d in instr.operands:
         n = d.number
-        if d.dclass is DeviceClass.CONST and op is Op.OUT:
+        if op is Op.OUT and d.dclass in (DeviceClass.CONST,
+                                         DeviceClass.HCONST):
             if not 0 <= n <= 32767:
                 return f"{name} preset {d.raw} is outside 0..32767"
         elif d.dclass is DeviceClass.CONST:
@@ -362,6 +365,9 @@ def _operand_role_error(op: Op, name: str,
     sources = {c.DATA, c.FILE, c.ACCUM, c.CONST, c.HCONST, c.TIMER,
                c.COUNTER, c.INDEX, c.SPECIAL}
     registers = {c.DATA, c.FILE, c.ACCUM, c.INDEX, c.SPECIAL}
+    # MOV and INC may write a T or C current value: IB(NA)-66250, p. 6-34
+    # and 6-47; SH(NA)-080809ENG, p. 267 and 299
+    words = registers | {c.TIMER, c.COUNTER}
     reads: list[Device] = []
     dest: Optional[Device] = None
     allowed: set = set()
@@ -374,15 +380,18 @@ def _operand_role_error(op: Op, name: str,
     elif op is Op.OUT:
         dest, allowed = ops[0], coils | {c.TIMER, c.COUNTER}
         reads = ops[1:]
+        # no T or C as set value: SH(NA)-080809ENG, p. 152 and 156
+        if reads and reads[0].dclass in (c.TIMER, c.COUNTER):
+            return f"{name} cannot take its preset from {reads[0].raw}"
     elif op in (Op.SET, Op.PLS, Op.PLF):
         dest, allowed = ops[0], coils
     elif op is Op.RST:
         dest, allowed = ops[0], coils | registers | {c.TIMER, c.COUNTER}
     elif op in (Op.MOV, Op.DMOV, Op.ADD, Op.SUB, Op.MUL, Op.DIV, Op.DMUL,
                 Op.DDIV, Op.DADD, Op.DSUB):
-        reads, dest, allowed = ops[:-1], ops[-1], registers
+        reads, dest, allowed = ops[:-1], ops[-1], words
     elif op in (Op.INC, Op.DEC, Op.INCP, Op.DECP):
-        dest, allowed = ops[0], registers
+        dest, allowed = ops[0], words
     elif op is Op.MC:
         dest, allowed = ops[1], coils
     for d in reads:

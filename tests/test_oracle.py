@@ -55,7 +55,7 @@ MODES = [(ABB, None), (STRICT, None), (ABB, 0), (ABB, 2), (STRICT, 0),
          (CDS4, None), (CDS4, 2), (TIA, None)]
 ADVISORY = ("H1-ALWAYS-OFF-SERIES", "H2-SPECIAL-RELAY", "H8-MULTI-COIL",
             "H9-STEP-ORDER", "H9-STEP-GAP", "H12-WIDE-RESULT",
-            "H13-PULSE-EXECUTION", "H14-TIMER-BASE")
+            "H13-PULSE-EXECUTION", "H14-TIMER-BASE", "H15-TIMER-PRESET")
 
 
 # A T device anywhere but in a contact, OUT T or RST T is its current value,
@@ -391,6 +391,19 @@ LOUD = [
          "H3-ACCUMULATOR"),
     Loud("double coil", _il("LD X0|OUT M0|LD X1|OUT M0"), "H8-MULTI-COIL"),
     Loud("10 ms timer range", _il("LD X0|OUT T200 K10"), "H14-TIMER-BASE"),
+    Loud("preset 0", _il("LD X0|OUT T0 K0"), "H15-TIMER-PRESET"),
+    Loud("preset from a register", _il("LD X0|OUT T0 D8"),
+         "H15-TIMER-PRESET"),
+    Loud("timer value written", _il("LD X0|MOV K0 T0"),
+         "H15-CURRENT-VALUE"),
+    Loud("counter value written", _il("LD X0|INCP C0"),
+         "H15-CURRENT-VALUE"),
+    Loud("timer value as register pair", _il("LDD> D0 T0|OUT Y0"),
+         "H15-CURRENT-VALUE"),
+    Loud("timer as preset", _il("LD X0|OUT C0 T0"),
+         "H9-MALFORMED-INSTRUCTION"),
+    Loud("preset above 32767", _il("LD X0|OUT C0 HFFFF"),
+         "H9-MALFORMED-INSTRUCTION"),
 ]
 
 

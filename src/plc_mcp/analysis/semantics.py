@@ -36,6 +36,9 @@ This encodes the lessons of the Tsukishima dossier (Section 4):
                                            must be confirmed.
   H14 T200-T255 on A series             -> 10 ms time base by default, not
                                            100 ms: a factor of ten.
+  H15 Timer/counter preset and value    -> a preset of 0 or in a register,
+                                           and writes to a current value,
+                                           do not carry over to IEC timers.
   H11 SAFETY-RELATED function           -> OUT OF SCOPE. Not a translation
                                             problem: safety-instrumented
                                             functions belong in a certified
@@ -67,6 +70,7 @@ from typing import Any
 
 from ..ir import (Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS, address,
                   implied_words, instruction_error, is_pulse_form,
+                  is_wide_compare,
                   source_mnemonic, touched_spans)
 from .xref import build_xref
 
@@ -285,6 +289,53 @@ _STEP_ACTION = {
 # Programming Manual (Fundamentals), IB(NA)-66249, "Timer T". [VERIFY] page.
 _FAST_TIMERS = range(200, 256)
 
+_TIMER_COUNTER = (DeviceClass.TIMER, DeviceClass.COUNTER)
+
+
+def _timer_counter_findings(instr) -> list[tuple[str, str, str, str]]:
+    """(code, severity, detail, action) for H15.
+
+    Preset 0: "regarded as infinite" on A CPUs, ACPU Programming Manual
+    (Common Instructions), IB(NA)-66250, p. 5-16; times out at once on Q,
+    SH(NA)-080809ENG, p. 153. S7-1200/1500 take PT over when IN changes:
+    STEP 7 V20 help, "TON: Generate on-delay".
+    """
+    op, ops = instr.op, instr.operands
+    if not ops:
+        return []
+    first, out = ops[0], []
+    if op is Op.OUT and len(ops) > 1 and first.dclass is DeviceClass.TIMER:
+        preset = ops[1]
+        if preset.raw in ("K0", "H0"):
+            out.append((
+                "H15-TIMER-PRESET", "MAJOR",
+                f"{first.raw} has the preset 0. An A CPU never times out "
+                f"with it, a Q CPU at once. The draft switches at once.",
+                "Find out what the old controller did and correct PT."))
+        elif preset.dclass not in (DeviceClass.CONST, DeviceClass.HCONST):
+            out.append((
+                "H15-TIMER-PRESET", "MINOR",
+                f"{first.raw} takes its preset from {preset.raw}. "
+                f"S7-1200/1500 keep the preset a running timer started "
+                f"with, and an A CPU treats 0 as endless.",
+                f"Check who writes {preset.raw}, whether it changes while "
+                f"the timer runs, and whether it can be 0."))
+    wide = is_wide_compare(instr) or op in (
+        Op.DMOV, Op.DADD, Op.DSUB, Op.DMUL, Op.DDIV)
+    written = [] if op in (Op.OUT, Op.RST) or op in CONTACT_OPS \
+        or op in CMP_OPS else ops[-1:]
+    for d in dict.fromkeys(d.raw for d in (ops if wide else written)
+                           if d.dclass in _TIMER_COUNTER):
+        out.append((
+            "H15-CURRENT-VALUE", "BLOCKER",
+            f"{source_mnemonic(instr)} uses the current value of {d} as "
+            f"{'a register pair' if wide else 'its destination'}. An IEC "
+            f"timer has no writable elapsed time.",
+            "Decide what the program achieves with it (restart, shorten, "
+            "preload) and write that by hand. The draft leaves a gap."))
+    return out
+
+
 _NO_DESCRIPTION = (DeviceClass.CONST, DeviceClass.HCONST, DeviceClass.NEST,
                    DeviceClass.POINTER, DeviceClass.UNKNOWN)
 _WIDE_ACTION = ("Check every independent use of the upper word elsewhere "
@@ -502,6 +553,10 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                     "Read the timer setting in the PLC parameters and "
                     "correct PT: the draft uses one time base for every T "
                     "device."))
+
+            for code, severity, detail, todo in \
+                    _timer_counter_findings(instr):
+                flags.append(_flag(code, severity, instr.step, detail, todo))
 
             wide = _wide_result(instr)
             if wide:
