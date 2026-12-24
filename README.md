@@ -1,23 +1,43 @@
 # DummVinci Rosetta PLC
 
-![Sketch sheet: a broken stone slab carries one rung in three scripts, instruction list, Structured Text and SCL. Beside it are the ladder rung, its timing diagram, two gears and the motto hostinato rigore](docs/assets/rosetta-banner.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img src="docs/assets/hero-light.svg" width="1280" height="660" alt="A modular PLC drawn like the Vitruvian Man, inside a square and a circle. The circle is the scan: read the inputs, solve the logic, write the outputs, housekeeping. The lamp of output Y30 is dark and ringed in red chalk with the note: Y30 never lights. On purpose?">
+</picture>
 
-*A local MCP connector for PLC programmers. It reads old programs with you and drafts them for the new controller, without losing what they meant.*
+[![Verify](https://github.com/dummJo/dummvinci-rosetta-plc/actions/workflows/verify.yml/badge.svg)](https://github.com/dummJo/dummvinci-rosetta-plc/actions/workflows/verify.yml)
+![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-5C4230)
+![Python 3.10 or later](https://img.shields.io/badge/python-3.10%2B-5C4230)
+[![MIT license](https://img.shields.io/badge/license-MIT-9C4325)](LICENSE)
+
+*It reads the old controller's program with you and drafts it for the new one, without losing what it meant.*
 
 > *Hostinato rigore.*
 > Stubborn rigour, from Leonardo's notebooks.
 
 The Rosetta Stone was useful because it carried one decree in three scripts. Rosetta PLC does that with a rung: MELSEC instruction list in, IEC Structured Text or Siemens SCL out, with the source step number kept beside every network. Your AI assistant does the talking. Rosetta does the part that must not be improvised.
 
-The translation is the easy part. An old program also holds decisions nobody wrote down: a contact that is always OFF, a counter that must survive a power cut, a multiply that quietly fills the next register. Rosetta finds those places, marks them, and leaves the decision to you.
+Translating is the easy part. An old controller also holds decisions nobody wrote down: a contact that is always OFF, a counter that must survive a power cut, a multiply that quietly fills the next register. Rosetta finds those places, marks them, and leaves the decision to you. In the drawings here, red chalk means the same thing: this one is yours.
 
-It runs on your own computer, works on text exports, and has no connection to a PLC. What your assistant reads from Rosetta goes to the AI service you use, so check your customer's rules before you load their program.
+> [!IMPORTANT]
+> **Everything it writes is a draft.** No output of this repository has been compiled in a vendor IDE or run on a controller yet. [Folio VII](#folio-vii-what-has-been-proven) lists what has been proven and how.
 
-**Everything it writes is a draft.** No output of this repository has been compiled in a vendor IDE or run on a controller yet. [Folio VII](#folio-vii-what-has-been-proven) lists what has been proven and how.
-
-Version 0.4.0 · [MIT license](LICENSE) · [Notice](NOTICE)
+| Folio | What you find there |
+| --- | --- |
+| [I](#folio-i-one-rung-read-closely) | One rung, read closely |
+| [II](#folio-ii-plug-it-in) | Install it and talk to it |
+| [III](#folio-iii-choose-your-bench) | Supported IDEs: TIA Portal V12 to V21.1, CODESYS 4, CODESYS V3.5 and others |
+| [IV](#folio-iv-from-melsec-to-a-new-controller) | A migration from export to bundle, and the hazard register |
+| [V](#folio-v-portable-routines) | One routine for Siemens, ABB and Logix |
+| [VI](#folio-vi-the-read-only-gateway) | Read live tags, without a write path |
+| [VII](#folio-vii-what-has-been-proven) | What has been proven, and what is still open |
 
 ## Folio I: One rung, read closely
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/rung-dark.svg">
+  <img src="docs/assets/rung-light.svg" width="1280" height="450" alt="Ladder diagram of the sample. The always OFF contact M9037 is ringed in red chalk and stops the current before coil Y30. Below, Y30 triggers the pulsed multiplication of D20 and D21. The result fills D22 and also D23, which is ringed in red chalk because the listing never names it.">
+</picture>
 
 This is [`samples/readme_rung.il`](samples/readme_rung.il), a pump that never starts.
 
@@ -51,6 +71,13 @@ Notes in the margin:
 - **The `P`.** The multiply runs once per OFF-to-ON edge, not every scan. Hence the `R_TRIG`.
 
 ## Folio II: Plug it in
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/path-dark.svg">
+  <img src="docs/assets/path-light.svg" width="1280" height="388" alt="From the old controller to the new one: export the program as text, let Rosetta and your assistant write a bundle, close the hazard register, import and compile in the vendor IDE, then test, accept and download. The last two steps are drawn in red chalk because they are yours.">
+</picture>
+
+Rosetta runs on your own computer, works on text exports, and has no connection to either controller. What your assistant reads from Rosetta goes to the AI service you use, so check your customer's rules before you load their program.
 
 **Claude Desktop.** Pack the extension, then double-click the `.mcpb` file it names. Desktop installs the Python parts by itself.
 
@@ -200,9 +227,12 @@ Open the [HMI](http://127.0.0.1:3000/hmi) or the [API reference](http://127.0.0.
 
 ## The line we do not cross
 
-Emergency stops, overload and load-moment protection, anti-two-block, overhoist, guard interlocks, safe torque off, safety watchdogs: Rosetta neither writes nor translates them. H11 looks for them in names and comments, in English, Indonesian and Japanese. It would rather stop you ten times for nothing than miss one.
+> [!CAUTION]
+> Rosetta neither writes nor translates safety functions. A clean H11 result is **not** a clearance.
 
-It works on words. A safety chain with no comments looks like any other rung, so a clean H11 result is **not** a clearance. When descriptions are missing, the report says that the screening is incomplete. Safety functions go to the responsible safety engineer and a certified toolchain. Read the [safety policy](SAFETY.md).
+Emergency stops, overload and load-moment protection, anti-two-block, overhoist, guard interlocks, safe torque off, safety watchdogs: these belong to the responsible safety engineer and a certified toolchain. H11 looks for them in names and comments, in English, Indonesian and Japanese. It would rather stop you ten times for nothing than miss one.
+
+It works on words. A safety chain with no comments looks like any other rung, so H11 cannot see it. When descriptions are missing, the report says that the screening is incomplete. Read the [safety policy](SAFETY.md).
 
 ## Folio VII: What has been proven
 

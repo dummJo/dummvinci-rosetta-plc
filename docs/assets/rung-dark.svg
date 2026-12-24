@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 450" role="img" aria-labelledby="t d">
+<title id="t">One rung, read closely</title>
+<desc id="d">Ladder diagram of the sample. X10 and X11 pass current, the always OFF contact M9037 is ringed in red chalk and stops it before coil Y30. Below, Y30 starts the pulsed multiplication of D20 and D21. The 32-bit result fills D22 and also D23, which is ringed in red chalk.</desc>
+<style>
+.paper{fill:#1d150f}
+.sheet{fill:#2f2319;stroke:#f2e6ca;stroke-width:2;stroke-linejoin:round}
+.brass{fill:#2f2319;stroke:#f2e6ca;stroke-width:2.2;stroke-linejoin:round}
+.edge{fill:none;stroke:#5d4833;stroke-width:1.5}
+.ink{fill:none;stroke:#f2e6ca;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.fine{fill:none;stroke:#8d7253;stroke-width:1.1;stroke-linecap:round;stroke-linejoin:round}
+.guide{fill:none;stroke:#5d4833;stroke-width:1;stroke-dasharray:4 6}
+.chalk{fill:none;stroke:#e9916c;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+text{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;font-style:italic;fill:#cdb88f}
+.title{font-size:74px;font-weight:600;fill:#f2e6ca}
+.sub{font-size:28px}
+.note{font-size:19px}
+.red{fill:#e9916c}
+.code{font:18px Consolas,Menlo,"DejaVu Sans Mono",monospace;fill:#f2e6ca}
+.code.red{fill:#e9916c}
+.tag{font:600 13px Consolas,Menlo,"DejaVu Sans Mono",monospace;fill:#f2e6ca}
+.lit{fill:#f2e6ca;stroke:#f2e6ca;stroke-width:1.4}
+.dark{fill:#1d150f;stroke:#f2e6ca;stroke-width:1.4}
+.solid{fill:#f2e6ca}
+.dev{font:17px Consolas,Menlo,"DejaVu Sans Mono",monospace;fill:#f2e6ca}
+</style>
+<rect class="paper" width="1280" height="450" rx="14"/>
+<rect class="edge" x="1" y="1" width="1278" height="448" rx="13"/>
+<path class="ink" d="M70 60 V414 M1210 60 V414"/>
+<path class="ink" d="M70 108 H231 M249 108 H451 M469 108 H671"/>
+<path class="ink" d="M231 93 V123 M249 93 V123 M451 93 V123 M469 93 V123 M445 126 L475 90 M671 93 V123 M689 93 V123"/>
+<path class="guide" d="M689 108 H1064 M1096 108 H1210"/>
+<path class="ink" d="M1071 93 Q1058 108 1071 123 M1089 93 Q1102 108 1089 123"/>
+<text class="dev" x="240" y="80" text-anchor="middle">X10</text>
+<text class="note" x="240" y="162" text-anchor="middle">pump start</text>
+<text class="dev" x="460" y="80" text-anchor="middle">X11</text>
+<text class="note" x="460" y="162" text-anchor="middle">tank low level</text>
+<text class="dev" x="680" y="80" text-anchor="middle">M9037</text>
+<text class="note red" x="680" y="162" text-anchor="middle">always OFF</text>
+<text class="dev" x="1080" y="80" text-anchor="middle">Y30</text>
+<text class="note" x="1080" y="162" text-anchor="middle">transfer pump</text>
+<path class="chalk" d="M635.3 73.2 C664.4 44 729.4 48 732 96 C733.6 146 648.8 152 628 108 C623.8 78 648.8 56 674.8 53.2"/>
+<text class="note red" x="764" y="90">step 2: the current stops here.</text>
+<text class="note red" x="764" y="138">On purpose?</text>
+<path class="ink" d="M70 270 H231 M249 270 H350 M350 244 H610 V296 H350 Z M610 270 H1210"/>
+<path class="ink" d="M231 255 V285 M249 255 V285"/>
+<text class="dev" x="240" y="242" text-anchor="middle">Y30</text>
+<text class="dev" x="372" y="276" xml:space="preserve">*P  D20 D21 D22</text>
+<path class="ink" d="M760 206 H800 V184 H1040 V206 H1100 M760 236 H800 V218 H824 V236 H1100"/>
+<text class="dev" x="1112" y="204">Y30</text>
+<text class="dev" x="1112" y="234">*P</text>
+<path class="guide" d="M800 176 V244 M824 176 V244"/>
+<path class="sheet" d="M350 338 H440 V384 H350 Z"/><text class="dev" x="395" y="367" text-anchor="middle">D20</text><text class="sub" x="463" y="371" text-anchor="middle">×</text><path class="sheet" d="M486 338 H576 V384 H486 Z"/><text class="dev" x="531" y="367" text-anchor="middle">D21</text><text class="sub" x="599" y="371" text-anchor="middle">=</text>
+<path class="sheet" d="M622 338 H732 V384 H622 Z"/><text class="dev" x="677" y="367" text-anchor="middle">D23</text><path class="sheet" d="M732 338 H842 V384 H732 Z"/><text class="dev" x="787" y="367" text-anchor="middle">D22</text>
+<text class="note" x="350" y="414">16 bit</text>
+<text class="note" x="486" y="414">16 bit</text>
+<text class="note" x="787" y="414" text-anchor="middle">lower word</text>
+<text class="note" x="677" y="414" text-anchor="middle">upper word</text>
+<path class="chalk" d="M625.4 338.9 C659 314.1 734 317.5 737 358.3 C738.8 400.8 641 405.9 617 368.5 C612.2 343 641 324.3 671 321.9"/>
+<text class="note red" x="866" y="358">step 5: the listing never names D23,</text>
+<text class="note red" x="866" y="384">but the product fills it.</text>
+<text class="note" x="240" y="318" text-anchor="middle">once per edge,</text>
+<text class="note" x="240" y="342" text-anchor="middle">not every scan</text>
+</svg>
