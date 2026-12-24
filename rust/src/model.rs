@@ -6,10 +6,12 @@ use serde::{
 };
 use std::{fmt, marker::PhantomData, sync::LazyLock};
 
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static IDENTIFIER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[A-Za-z](?:_?[A-Za-z0-9])*\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\A[A-Za-z](?:_?[A-Za-z0-9])*\z").expect("valid pattern"));
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static ALIAS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z").unwrap());
+    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z").expect("valid pattern"));
 
 /// Reads a struct from a JSON object. The derived reader also accepts an array of field values.
 struct Object<T>(T);
@@ -35,6 +37,11 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 }
 
 /// Read one struct strictly. Use this for the top-level project.
+///
+/// # Errors
+///
+/// Returns the deserializer's error if the input is not one JSON object with
+/// exactly the expected fields.
 pub fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
@@ -71,6 +78,10 @@ fn optional_token<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, JsonSchema, clap::ValueEnum,
 )]
 #[serde(rename_all = "lowercase")]
+#[expect(
+    missing_docs,
+    reason = "variant docs would split the enum in the tool schema"
+)]
 pub enum Vendor {
     Abb,
     Siemens,
@@ -78,8 +89,11 @@ pub enum Vendor {
 }
 
 impl Vendor {
+    /// Every vendor, in output order.
     pub const ALL: [Self; 3] = [Self::Abb, Self::Siemens, Self::Rockwell];
 
+    /// Name of the generated source file.
+    #[must_use]
     pub fn filename(self) -> &'static str {
         match self {
             Self::Abb => "abb.st",
@@ -174,26 +188,34 @@ pub enum Scope {
     StandardProcess,
 }
 
+/// One schema 1 project: tags, a routine body, and an optional HMI page.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    /// Always 1.
     #[schemars(range(min = 1, max = 1))]
     pub schema_version: u8,
     #[serde(rename = "scope", deserialize_with = "token")]
-    pub _scope: Scope,
+    _scope: Scope,
+    /// Block name in the generated sources.
     #[schemars(length(max = 32), regex(pattern = "^[A-Za-z](?:_?[A-Za-z0-9])*$"))]
     pub name: String,
+    /// Vendor dialect the body is written in.
     #[serde(deserialize_with = "token")]
     pub source: Vendor,
+    /// 2 to 256 declared tags, at least one of them an output.
     #[schemars(length(min = 2, max = 256))]
     #[serde(deserialize_with = "objects")]
     pub tags: Vec<Tag>,
+    /// One assignment per line.
     #[schemars(length(min = 1, max = 32768))]
     pub body: String,
+    /// Optional HMI page bound to declared tags.
     #[serde(default, deserialize_with = "optional_object")]
     pub display: Option<Display>,
 }
 
+/// What to generate.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct BuildOptions {
@@ -287,10 +309,14 @@ impl Project {
     }
 }
 
+/// Why a project was refused. No artifact is returned with it.
 #[derive(Debug, Serialize)]
 pub struct BuildError {
+    /// Stable code for programs, for example `H11`.
     pub code: &'static str,
+    /// Text for people.
     pub message: String,
+    /// Line in the routine body, counted from 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
 }
@@ -307,6 +333,18 @@ impl BuildError {
     pub(crate) fn at(mut self, line: usize) -> Self {
         self.line = Some(line);
         self
+    }
+}
+
+impl From<fmt::Error> for BuildError {
+    fn from(error: fmt::Error) -> Self {
+        Self::new("internal_error", error.to_string())
+    }
+}
+
+impl From<serde_json::Error> for BuildError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::new("internal_error", error.to_string())
     }
 }
 

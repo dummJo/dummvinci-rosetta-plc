@@ -7,14 +7,21 @@ pub use model::{BuildError, BuildOptions, Project, Vendor, object};
 use routine::{SymbolTable, parse_body};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
+/// Mark that starts every generated file and progress message.
 pub const TRADEMARK: &str = "DummVinci™";
 const GENERATOR: &str = "DummVinci™ Rosetta PLC";
 const DRAFT_HEADER: &str = "// DummVinci™ Rosetta PLC | Engineering draft";
 
+/// Generated files by name.
 pub type Artifacts = BTreeMap<String, String>;
 
 /// Check the complete project before emitting any selected artifact.
+///
+/// # Errors
+///
+/// Returns the first reason to refuse the project, H11 before all others.
 pub fn build_project(project: &Project, options: &BuildOptions) -> Result<Artifacts, BuildError> {
     project.validate()?;
     let tags = SymbolTable::new(project)?;
@@ -25,16 +32,17 @@ pub fn build_project(project: &Project, options: &BuildOptions) -> Result<Artifa
     for &vendor in options.vendors()? {
         artifacts.insert(
             vendor.filename().into(),
-            routine::render(project, &rules, vendor),
+            routine::render(project, &rules, vendor)?,
         );
     }
 
     let mut inventory = String::from("name,type,role,generated_by\n");
     for tag in &project.tags {
-        inventory.push_str(&format!(
-            "{},{},{},{GENERATOR}\n",
+        writeln!(
+            inventory,
+            "{},{},{},{GENERATOR}",
             tag.name, tag.kind, tag.role
-        ));
+        )?;
     }
     artifacts.insert("tags.csv".into(), inventory);
 
@@ -104,10 +112,11 @@ fn display_files(
             unit: widget.unit.as_deref().map(str::trim),
             alarm_when: widget.alarm_when,
         });
-        bindings.push_str(&format!(
-            "{},{},{},{},{GENERATOR}\n",
+        writeln!(
+            bindings,
+            "{},{},{},{},{GENERATOR}",
             display.controller, widget.alias, tag.name, tag.kind
-        ));
+        )?;
     }
     let manifest = Manifest {
         schema_version: 1,
@@ -116,7 +125,6 @@ fn display_files(
         widgets,
         generated_by: GENERATOR,
     };
-    let json = serde_json::to_string_pretty(&manifest)
-        .expect("the manifest contains only serializable fields");
+    let json = serde_json::to_string_pretty(&manifest)?;
     Ok(Some((format!("{json}\n"), bindings)))
 }

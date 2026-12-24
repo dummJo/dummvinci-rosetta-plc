@@ -1,3 +1,5 @@
+//! Command line and MCP stdio front end of the portable compiler.
+
 use clap::{Parser, Subcommand};
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,

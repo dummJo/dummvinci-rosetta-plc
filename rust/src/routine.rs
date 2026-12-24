@@ -2,7 +2,7 @@ use crate::model::{DataType, Role, Tag};
 use crate::{BuildError, DRAFT_HEADER, Project, Vendor};
 use regex::{Captures, Regex, RegexBuilder, RegexSet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use std::fmt::{self, Write};
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
@@ -27,6 +27,7 @@ const RESERVED: &str = "
     VAR_STAT VOID XORN
 ";
 const ATOM: &str = r"(?:DINT#-?[0-9]+|-?[0-9]+|#?[A-Za-z][A-Za-z0-9_]*)";
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     RegexBuilder::new(&format!(
         r"\A(?P<target>#?[A-Za-z][A-Za-z0-9_]*)\s*:=\s*(?:(?P<unary>NOT)\s+)?(?P<left>{ATOM})(?:\s*(?P<binary>\b(?:AND|OR|XOR)\b|<>|<=|>=|=|<|>)\s*(?P<right>{ATOM}))?\s*;\z"
@@ -34,9 +35,10 @@ static STATEMENT: LazyLock<Regex> = LazyLock::new(|| {
     .unicode(false)
     .case_insensitive(true)
     .build()
-    .unwrap()
+    .expect("valid pattern")
 });
 
+#[expect(clippy::expect_used, reason = "constant input, covered by tests")]
 static SAFETY: LazyLock<RegexSet> = LazyLock::new(|| {
     let data = include_str!("../../src/plc_mcp/analysis/safety_patterns.json");
     let patterns: Vec<(String, String)> =
@@ -353,13 +355,17 @@ pub(crate) fn parse_body<'a>(
     Ok(rules)
 }
 
-pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> String {
+pub(crate) fn render(
+    project: &Project,
+    rules: &[Rule<'_>],
+    vendor: Vendor,
+) -> Result<String, fmt::Error> {
     let mut output = format!("{DRAFT_HEADER}\n");
     if vendor != Vendor::Rockwell {
         if vendor == Vendor::Siemens {
-            writeln!(output, "FUNCTION_BLOCK \"{}\"", project.name).unwrap();
+            writeln!(output, "FUNCTION_BLOCK \"{}\"", project.name)?;
         } else {
-            writeln!(output, "FUNCTION_BLOCK {}", project.name).unwrap();
+            writeln!(output, "FUNCTION_BLOCK {}", project.name)?;
         }
         for (role, section) in [
             (Role::Input, "VAR_INPUT"),
@@ -372,9 +378,9 @@ pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> S
                 .filter(|tag| tag.role == role)
                 .peekable();
             if declarations.peek().is_some() {
-                writeln!(output, "{section}").unwrap();
+                writeln!(output, "{section}")?;
                 for tag in declarations {
-                    writeln!(output, "    {} : {};", tag.name, tag.kind).unwrap();
+                    writeln!(output, "    {} : {};", tag.name, tag.kind)?;
                 }
                 output.push_str("END_VAR\n");
             }
@@ -395,11 +401,10 @@ pub(crate) fn render(project: &Project, rules: &[Rule<'_>], vendor: Vendor) -> S
                 left.render(vendor),
                 right.render(vendor)
             ),
-        }
-        .unwrap();
+        }?;
     }
     if vendor != Vendor::Rockwell {
         output.push_str("END_FUNCTION_BLOCK\n");
     }
-    output
+    Ok(output)
 }
