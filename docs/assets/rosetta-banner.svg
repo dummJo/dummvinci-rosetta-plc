@@ -27,7 +27,7 @@ text{font-family:"Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;font-
 <text class="code" x="98" y="227">  AND NOT xDI_X11);</text>
 <text class="code" x="98" y="304">#xDO_Y30 := (#xDI_X10</text>
 <text class="code" x="98" y="327">  AND NOT #xDI_X11);</text>
-<text class="note" x="334" y="116">IL</text><text class="note" x="334" y="254">ST</text><text class="note" x="318" y="350">SCL</text>
+<text class="note" x="334" y="116">IL</text><text class="note" x="334" y="254">ST</text><text class="note" x="300" y="350">SCL</text>
 <text class="title" x="440" y="112">DummVinci Rosetta PLC</text>
 <path class="fine" d="M442 134 C580 126 760 142 1010 130"/>
 <text class="sub" x="442" y="176">One rung, three scripts. The engineer decides what it means.</text>
