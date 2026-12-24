@@ -53,6 +53,7 @@ class Target:
     import_steps: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     unsupported_reason: str = ""
+    code_format: str = "plcopen"    # "plcopen" | "scl" (TIA source file)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -183,6 +184,35 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
                       "each POU declares VAR_EXTERNAL for what it uses",),
         notes=("CTU.PV is INT per IEC 61131-3 (CODESYS uses WORD).",)),
     Target(
+        id="siemens_tia", vendor="Siemens",
+        platform="S7-1200 / S7-1500 (optimized blocks)",
+        ide="TIA Portal (STEP 7), external source files",
+        codesys_based=False, supported=True, code_format="scl",
+        qualified_access=False, ctu_pv_type="INT",
+        libraries=(Library("STEP 7 basic instructions", "TON_TIME, R_TRIG "
+                           "and F_TRIG, LibVersion 1.0 as seen in exported "
+                           "sources; TIA offers newer versions [VERIFY]"),),
+        import_steps=(
+            "Work on a project copy: generating blocks overwrites blocks "
+            "with the same name without asking",
+            "External source files > Add new external file: scl/FB_*.scl. "
+            "Keep the UTF-8 BOM if you edit a file",
+            "Right-click the source > Generate blocks from source",
+            "Compile the PLC software. Generation alone does not check the "
+            "source; errors only show when you compile",
+            "Call each FB from a cyclic OB with its own instance DB and "
+            "wire inputs/outputs to tags, using analysis/<program>/"
+            "iomap.csv as the worksheet",
+        ),
+        notes=(
+            "L and R devices are declared VAR RETAIN. Check the retentive "
+            "memory of the CPU against that section.",
+            "The first-scan flag relies on the start value TRUE. Confirm "
+            "when your CPU reloads start values (STOP->RUN, power-up).",
+            "Safety functions (H11) belong in STEP 7 Safety on an F-CPU, "
+            "never in this standard block.",
+        )),
+    Target(
         id="abb_ac500_v2", vendor="ABB", platform="AC500 V2 (PM5xx)",
         ide="Automation Builder with PS501 / CoDeSys 2.3",
         codesys_based=True, supported=False,
@@ -208,7 +238,10 @@ TARGETS: dict[str, Target] = {t.id: t for t in (
 DEFAULT_TARGET = "abb_ac500_v3"
 
 
-def get_target(target_id: str | None, for_emit: bool = False) -> Target:
+def get_target(target_id: str | None, for_emit: bool | str = False
+               ) -> Target:
+    """for_emit=True accepts any supported target; "plcopen" or "scl" also
+    requires that code format."""
     tid = (target_id or DEFAULT_TARGET).strip().lower()
     if tid not in TARGETS:
         raise ValueError(f"unknown target '{target_id}'. Available: "
@@ -218,6 +251,11 @@ def get_target(target_id: str | None, for_emit: bool = False) -> Target:
         family = "" if t.codesys_based else " (not CODESYS-based)"
         raise ValueError(f"target '{tid}'{family} is not supported for "
                          f"emission: {t.unsupported_reason}")
+    if isinstance(for_emit, str) and t.code_format != for_emit:
+        hint = ("use plc_emit_scl or plc_build_project" if
+                t.code_format == "scl" else "use the PLCopen/ST tools")
+        raise ValueError(f"target '{tid}' takes {t.code_format} sources, "
+                         f"not {for_emit}: {hint}")
     return t
 
 

@@ -10,7 +10,7 @@ AC500 V3 first):
   plc_map_io                IR -> I/O channel mapping proposal
   plc_emit_st               IR -> draft single-POU IEC 61131-3 ST
   plc_emit_plcopen_xml      ST -> structured PLCopen TC6 POU
-  plc_emit_scl              ST -> Siemens SCL external source (Phase 3 seed)
+  plc_emit_scl              program -> TIA Portal SCL source (S7-1200/1500)
   plc_lint_st               structural lint of generated code
   plc_generate_report       IR -> markdown engineering-review report
   plc_list_targets          target profiles + library manifests
@@ -32,7 +32,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from mcp.types import ToolAnnotations
 
 try:  # mcp 2.x renamed FastMCP to MCPServer
@@ -55,6 +55,7 @@ from .analysis.iomap import map_io
 from .analysis.report import generate_report
 from .emitters.st import emit_st
 from .emitters.plcopen import emit_plcopen_xml, emit_scl, lint_st
+from .emitters.scl import emit_tia_scl
 from .emitters.project import ProjectOptions, emit_project
 from .build import BuildError, build_from_config, build_programs
 from .targets import DEFAULT_TARGET, list_targets
@@ -291,19 +292,36 @@ async def plc_emit_plcopen_xml(params: EmitXmlInput, ctx: Context) -> str:
 
 class EmitSclInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    st_code: str = Field(..., description="ST code from plc_emit_st")
+    program_id: Optional[str] = Field(None, max_length=64, description=(
+        "Parsed program to translate. This is the route to a source file "
+        "TIA Portal can take."))
+    st_code: Optional[str] = Field(None, description=(
+        "Older route: wrap ST text as a review skeleton. TIA Portal does "
+        "not accept the result without manual work."))
     fb_name: str = Field("FB_Converted", max_length=64)
+    naming: Literal["legacy", "symbolic"] = "legacy"
+    timer_base_ms: int = Field(100, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        if (self.program_id is None) == (self.st_code is None):
+            raise ValueError("give either program_id or st_code")
+        return self
 
 
 @mcp.tool(name="plc_emit_scl",
           annotations=_read_only("Emit Siemens SCL external source"))
 async def plc_emit_scl(params: EmitSclInput, ctx: Context) -> str:
-    """Convert generated ST into a Siemens SCL external-source skeleton for
-    TIA Portal ('Generate blocks from source'). SCL differences that cannot
-    be handled mechanically (IEC_TIMER instance DBs) are documented in the
-    output header. Phase-3 seed — review required."""
+    """Emit one S7-1200/1500 function block as a TIA Portal external source.
+    Save the text as .scl in UTF-8 with BOM, or use plc_build_project /
+    plc_export_project with target siemens_tia, which writes the file.
+    Not yet generated or compiled in a real TIA Portal."""
     async with branded_progress(ctx, "Siemens SCL emission"):
-        return emit_scl(params.st_code, params.fb_name)
+        if params.program_id is None:
+            return emit_scl(params.st_code, params.fb_name)
+        return emit_tia_scl(_get_program(params.program_id), params.fb_name,
+                            naming=params.naming,
+                            timer_base_ms=params.timer_base_ms)
 
 
 class LintInput(BaseModel):
@@ -350,7 +368,8 @@ async def plc_generate_report(params: ReportInput, ctx: Context) -> str:
 async def plc_list_targets(ctx: Context) -> str:
     """List target profiles: CODESYS-family platforms (ABB AC500 V3,
     CODESYS V3.5, Beckhoff TwinCAT 3, Schneider Machine Expert, WAGO),
-    the strict-IEC generic profile, and platforms that are NOT supported
+    Siemens TIA Portal (SCL source files), the strict-IEC generic profile,
+    and platforms that are NOT supported
     (Rockwell Logix: not CODESYS; AC500 V2: CoDeSys 2.3) with the reason.
     Each profile lists the libraries the generated code needs."""
     async with branded_progress(ctx, "Target listing"):

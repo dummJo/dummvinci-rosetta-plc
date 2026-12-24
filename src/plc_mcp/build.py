@@ -5,7 +5,12 @@ they need reproducible, reviewable output. A build writes:
 
     plcopen/<project>.xml             structured PLCopen project (import this)
     st/<POU or GVL>.st                one file per object, for review/diff
-    analysis/<PID>/flags.json         [VERIFY] register (H1..H12)
+    ide/import_build.py               ScriptEngine import + build + messages
+                                      (CODESYS, Automation Builder, Machine
+                                      Expert); runs in the IDE, on a copy
+    scl/FB_<PID>.scl                  TIA Portal target: replaces the three
+                                      lines above
+    analysis/<PID>/flags.json         [VERIFY] register (H1..H14)
     analysis/<PID>/xref.json          device cross-reference
     analysis/<PID>/iomap.json|.csv    I/O mapping worksheet (GVL paths)
     analysis/<PID>/report.md          engineering-review report
@@ -46,7 +51,8 @@ from .analysis.semantics import (flag_semantics, refusal,
 from .analysis.xref import build_xref
 from .emitters.plcopen import FIXED_TIMESTAMP
 from .emitters.project import (ProjectModel, ProjectOptions, emit_project,
-                               program_ids)
+                               emit_scl_project, program_ids)
+from .emitters.scl import BOM
 from .ir import Program
 from .parsers.melsec import parse_melsec_il
 from .parsers.symbols import load_symbols, merge_symbols, read_text_file
@@ -61,6 +67,7 @@ CONFIG_KEYS = {"project", "target", "naming", "max_networks_per_pou",
                "timestamp", "task_interval_ms", "libraries"}
 PROGRAM_KEYS = {"id", "source", "dialect", "symbols", "io_profile"}
 _PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
+_IDE_SCRIPT = Path(__file__).parent / "ide" / "codesys_import_build.py"
 LIBRARY_KEYS = {"name", "version", "purpose", "required", "vendor"}
 
 
@@ -176,7 +183,10 @@ def _iomap_csv(io_map: dict, model: Optional[ProjectModel],
                pid: str) -> str:
     gvl_io = next((g for g in (model.gvls if model else [])
                    if g.program == pid and g.role == "io"), None)
-    names = {v.legacy: v.name for v in (gvl_io.vars if gvl_io else [])}
+    io_vars = gvl_io.vars if gvl_io else [
+        v for p in (model.pous if model else [])
+        if p.program == pid for v in p.locals]
+    names = {v.legacy: v.name for v in io_vars if v.legacy}
     qualified = gvl_io is not None and model.target.qualified_access
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
@@ -209,6 +219,12 @@ def _import_md(model: ProjectModel, libraries: list[dict],
                   "their proposals overlap. Give each program its own "
                   "`io_profile` in the project config (its own modules) "
                   "before using the worksheets."]
+    if t.codesys_based and t.id != "beckhoff_twincat3":
+        lines += ["", "## Scripted import and compile check", "",
+                  "`ide/import_build.py` does the import and build on a copy "
+                  "of your project and writes every compiler message to "
+                  "`<check project>.messages.json`. The command line is in "
+                  "the file header. It never goes online."]
     lines += ["", "## POUs to assign to a cyclic task", ""]
     lines += [f"- `{n}`" for n in model.main_pous]
     lines += ["", "## Libraries", "",
@@ -304,7 +320,9 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
             if stop:
                 refused[pid] = stop[0]
         if not refused:
-            model = emit_project(items, ProjectOptions(
+            emit = emit_scl_project if tgt.code_format == "scl" \
+                else emit_project
+            model = emit(items, ProjectOptions(
                 target=tgt.id, naming=naming,
                 max_networks_per_pou=max_networks_per_pou,
                 timer_base_ms=timer_base_ms, project_name=project,
@@ -315,8 +333,13 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
         None if tgt.id.startswith("abb_") else GENERIC_PROFILE)
 
     files: dict[str, str] = {}
-    if model:
+    if model and tgt.code_format == "scl":
+        for pou in model.pous:
+            files[f"scl/{pou.name}.scl"] = BOM + pou.body
+    elif model:
         files[f"plcopen/{project}.xml"] = model.plcopen_xml()
+        if tgt.codesys_based and tgt.id != "beckhoff_twincat3":
+            files["ide/import_build.py"] = _IDE_SCRIPT.read_text("utf-8")
         for name, text in model.st_files().items():
             files[f"st/{name}"] = text
     flags_by_pid = {}

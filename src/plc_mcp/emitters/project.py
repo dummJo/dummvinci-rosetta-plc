@@ -29,6 +29,7 @@ from ..branding import GENERATOR
 from ..ir import Op, Program, Rung
 from ..targets import DEFAULT_TARGET, Target, get_target
 from .plcopen import GvlSpec, PouSpec, build_project_xml
+from .scl import translate_scl
 from .st import (Translator, VarDecl, draft_header, flags_by_step,
                  network_header, sanitize_ident, sorted_decls,
                  var_block)
@@ -184,10 +185,43 @@ def program_ids(progs: list[Program]) -> list[str]:
     return ids
 
 
+def _summary(prog: Program, s: dict, pous: list[str], main: str) -> dict:
+    return {
+        "source_name": prog.name,
+        "BLOCKER": s["BLOCKER"], "MAJOR": s["MAJOR"], "MINOR": s["MINOR"],
+        "safety_boundary": s["safety_boundary"],
+        "safety_categories": s["safety_categories"],
+        "verdict": s["verdict"],
+        "networks": len(prog.rungs), "pous": pous, "main_pou": main,
+    }
+
+
+def emit_scl_project(items: list[tuple[Program, dict]],
+                     options: ProjectOptions) -> ProjectModel:
+    """TIA Portal: one SCL function block per legacy program, no GVLs."""
+    tgt = get_target(options.target, for_emit="scl")
+    if options.max_networks_per_pou:
+        raise ValueError(f"max_networks_per_pou is not available for "
+                         f"{tgt.id}: each program becomes one FB")
+    pids = program_ids([p for p, _ in items])
+    pous, summaries = [], {}
+    for (prog, _), pid in zip(items, pids):
+        flags = require_emittable(prog, pid, options.project_name)
+        name = f"FB_{pid}"
+        text, io_vars = translate_scl(prog, name, options.naming,
+                                      options.timer_base_ms, tgt)
+        pous.append(Pou(
+            name=name, kind="main", program=pid, header="",
+            statements=text, locals=io_vars,
+            steps=[r.start_step for r in prog.rungs]))
+        summaries[pid] = _summary(prog, flags["summary"], [name], name)
+    return ProjectModel(options, tgt, pous, [], pids, summaries, [])
+
+
 def emit_project(items: list[tuple[Program, dict]],
                  options: Optional[ProjectOptions] = None) -> ProjectModel:
     opt = options or ProjectOptions()
-    tgt = get_target(opt.target, for_emit=True)
+    tgt = get_target(opt.target, for_emit="plcopen")
     if not items:
         raise ValueError("no programs to emit")
     progs = [p for p, _ in items]
@@ -270,17 +304,9 @@ def emit_project(items: list[tuple[Program, dict]],
                 qualified_only=tgt.qualified_access, io_alloc=tgt.io_alloc))
         fb_types |= tr.fb_types
         s = flags["summary"]
-        summaries[pid] = {
-            "source_name": prog.name,
-            "BLOCKER": s.get("BLOCKER", 0), "MAJOR": s.get("MAJOR", 0),
-            "MINOR": s.get("MINOR", 0),
-            "safety_boundary": bool(s.get("safety_boundary")),
-            "safety_categories": s.get("safety_categories", []),
-            "verdict": s.get("verdict", ""),
-            "networks": len(prog.rungs),
-            "pous": [p.name for p in pous if p.program == pid],
-            "main_pou": f"PRG_{pid}",
-        }
+        summaries[pid] = _summary(
+            prog, s, [p.name for p in pous if p.program == pid],
+            f"PRG_{pid}")
 
     names = [p.name for p in pous] + [g.name for g in gvls]
     clash = sorted({n for n in names if names.count(n) > 1})
