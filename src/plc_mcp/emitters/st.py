@@ -34,7 +34,10 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from ..branding import GENERATOR
-from ..ir import Program, Rung, Instruction, Device, Op, DeviceClass, CMP_OPS
+from ..analysis.semantics import DISCLAIMER, require_emittable
+from ..ir import (Program, Rung, Instruction, Device, Op, DeviceClass,
+                  CMP_OPS, is_pulse_form, is_wide_compare, next_word,
+                  source_mnemonic, validate_iec_identifier)
 from ..targets import Target, get_target
 
 _CMP_SYM = {Op.CMP_EQ: "=", Op.CMP_NE: "<>", Op.CMP_GT: ">",
@@ -46,8 +49,9 @@ _ANDS = {Op.AND, Op.ANI, Op.ANDP, Op.ANDF}
 _ORS = {Op.OR, Op.ORI, Op.ORP, Op.ORF}
 _NEGATED = {Op.LDI, Op.ANI, Op.ORI}
 _CONTACTS = _LOADS | _ANDS | _ORS
-_ARITH3 = {Op.ADD, Op.SUB, Op.MUL, Op.DIV, Op.DMUL, Op.DDIV}
-_INCDEC = {Op.DADD, Op.DSUB, Op.INC, Op.DEC, Op.INCP, Op.DECP}
+_ADD_SUB = {Op.ADD, Op.SUB, Op.DADD, Op.DSUB}
+_INCDEC = {Op.INC, Op.DEC, Op.INCP, Op.DECP}
+_PAIR_OPS = {Op.DMOV, Op.DADD, Op.DSUB, Op.MUL, Op.DIV, Op.DDIV}
 
 ELEMENTARY_TYPES = {"BOOL", "BYTE", "WORD", "DWORD", "LWORD", "SINT", "INT",
                     "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT",
@@ -92,11 +96,6 @@ def _natural_key(v: VarDecl):
 
 def sorted_decls(decls) -> list[VarDecl]:
     return sorted(decls, key=_natural_key)
-
-
-def _mnemonic(ins: Instruction) -> str:
-    parts = ins.raw.split()
-    return parts[1].upper() if len(parts) > 1 else ins.op.value
 
 
 class Translator:
@@ -191,6 +190,8 @@ class Translator:
     # ---------------------------------------------------------- operands
     def bit(self, d: Device) -> str:
         c = d.dclass
+        if d.indexed:
+            return self.unmapped(d, "index-modified")
         if c == DeviceClass.INPUT:
             return self._ref(d, "input", "BOOL")
         if c == DeviceClass.OUTPUT:
@@ -200,6 +201,8 @@ class Translator:
                 return "TRUE"
             if d.special == "ALWAYS_OFF":
                 return "FALSE"
+            if d.special not in ("FIRST_SCAN_ON", "RUN_AFTER_FIRST"):
+                return self.unmapped(d, "system device")
             fs = self.first_scan_ref()
             return fs if d.special == "FIRST_SCAN_ON" else f"NOT {fs}"
         if c == DeviceClass.INTERNAL:
@@ -210,20 +213,18 @@ class Translator:
             return f"{self._fb(d, 'TON')}.Q"
         if c == DeviceClass.COUNTER:
             return f"{self._fb(d, 'CTU')}.Q"
-        if c == DeviceClass.CONST:
-            return str(d.number)
-        if c == DeviceClass.HCONST:
-            return f"16#{d.number:X}"
-        if c == DeviceClass.ACCUM:
-            return self._acc(d)
         return self.unmapped(d)
 
     def word(self, d: Device) -> str:
         c = d.dclass
+        if d.indexed:
+            return self.unmapped(d, "index-modified")
         if c == DeviceClass.CONST:
             return str(d.number)
         if c == DeviceClass.HCONST:
-            return f"16#{d.number:X}"
+            # HFFFF is -1 in a 16-bit register; an INT literal cannot say so
+            return f"16#{d.number:X}" if d.number <= 0x7FFF else \
+                f"WORD_TO_INT(WORD#16#{d.number:X})"
         if c == DeviceClass.DATA:
             return self._ref(d, "mem", "INT")
         if c == DeviceClass.FILE:
@@ -239,7 +240,44 @@ class Translator:
             return self._acc(d)
         return self.unmapped(d, "as word")
 
+    def _dint(self, d: Device) -> str:
+        """A 16-bit source widened to DINT."""
+        if d.dclass is DeviceClass.CONST:
+            return f"DINT#{d.number}"
+        return f"INT_TO_DINT({self.word(d)})"
+
+    def _dint_pair(self, d: Device) -> str:
+        """A 32-bit source: constant, or Dn (lower) with Dn+1 (upper)."""
+        if d.dclass is DeviceClass.CONST:
+            return f"DINT#{d.number}"
+        if d.dclass is DeviceClass.HCONST:
+            return f"DWORD_TO_DINT(DWORD#16#{d.number:X})"
+        hi = next_word(d)
+        if hi is None:
+            return self.unmapped(d, "as 32-bit pair")
+        return (f"DWORD_TO_DINT(SHL(INT_TO_DWORD({self.word(hi)}), 16) OR "
+                f"(INT_TO_DWORD({self.word(d)}) AND DWORD#16#FFFF))")
+
+    def _store_pair(self, d: Device, value: str) -> Optional[str]:
+        """Statements writing a DINT variable to Dn:Dn+1."""
+        hi = next_word(d)
+        if hi is None:
+            return None
+        return (f"{self.word_target(d)} := "
+                f"WORD_TO_INT(DWORD_TO_WORD(DINT_TO_DWORD({value}))); "
+                f"{self.word_target(hi)} := WORD_TO_INT(DWORD_TO_WORD("
+                f"SHR(DINT_TO_DWORD({value}), 16)));")
+
+    def _temp(self, name: str, a: Instruction) -> str:
+        if name not in self.locals:
+            self.locals[name] = VarDecl(
+                name, "DINT", "local",
+                comment=f"32-bit work value (step {a.step})")
+        return name
+
     def word_target(self, d: Device) -> Optional[str]:
+        if d.indexed:
+            return None
         if d.dclass in (DeviceClass.DATA, DeviceClass.FILE):
             return self.word(d)
         if d.dclass == DeviceClass.ACCUM:
@@ -247,23 +285,29 @@ class Translator:
         return None
 
     def bit_target(self, d: Device) -> Optional[str]:
+        if d.indexed:
+            return None
         if d.dclass in (DeviceClass.INPUT, DeviceClass.OUTPUT,
                         DeviceClass.INTERNAL, DeviceClass.LATCH):
             return self.bit(d)
         return None
 
     def _timer_pt(self, preset: Device) -> str:
-        if preset.dclass == DeviceClass.CONST:
+        if preset.dclass in (DeviceClass.CONST, DeviceClass.HCONST):
             return f"T#{preset.number * self.base}ms"
-        if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE):
+        if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE) \
+                and not preset.indexed:
             return (f"DINT_TO_TIME(INT_TO_DINT({self.word(preset)}) * "
                     f"{self.base})")
         return self.unmapped(preset, "timer preset")
 
     def _counter_pv(self, preset: Device) -> str:
-        if preset.dclass in (DeviceClass.CONST, DeviceClass.HCONST):
-            return self.word(preset)
-        if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE):
+        if preset.dclass is DeviceClass.CONST:
+            return str(preset.number)
+        if preset.dclass is DeviceClass.HCONST:
+            return f"16#{preset.number:X}"
+        if preset.dclass in (DeviceClass.DATA, DeviceClass.FILE) \
+                and not preset.indexed:
             reg = self.word(preset)
             return f"INT_TO_WORD({reg})" if self.t.ctu_pv_type == "WORD" \
                 else reg
@@ -276,6 +320,8 @@ class Translator:
         lines: list[str] = []
         had_action = False
 
+        # The gate has already refused networks without one condition, so an
+        # empty stack here only belongs to END/MCR.
         def cur() -> str:
             return stack[-1] if stack else "TRUE"
 
@@ -302,7 +348,7 @@ class Translator:
                 else:
                     e = self.bit(d)
                     if op in _NEGATED:
-                        e = f"NOT {e}"
+                        e = e[4:] if e.startswith("NOT ") else f"NOT {e}"
                 if op in _LOADS:
                     stack.append(e)
                 elif op in _ANDS:
@@ -313,8 +359,9 @@ class Translator:
                 if len(ops) < 2:
                     untranslated(ins, "compare needs two operands")
                     continue
-                e = f"({self.word(ops[0])} {_CMP_SYM[op]} {self.word(ops[1])})"
-                form = _mnemonic(ins)
+                val = self._dint_pair if is_wide_compare(ins) else self.word
+                e = f"({val(ops[0])} {_CMP_SYM[op]} {val(ops[1])})"
+                form = source_mnemonic(ins)
                 if form.startswith("AND") and stack:
                     stack.append(f"({stack.pop()} AND {e})")
                 elif form.startswith("OR") and stack:
@@ -343,6 +390,11 @@ class Translator:
             else:
                 had_action = True
                 lines.extend(self.action(ins, cur()))
+                if op is Op.UNKNOWN and stack:
+                    # It may have changed the logic result (INV, MEP ...).
+                    # Leave a hole the compiler rejects, never a guess.
+                    stack[-1] = (f"(*UNMAPPED condition after step "
+                                 f"{ins.step}*)")
         if not had_action:
             lines.append(f"(* condition-only network: "
                          f"{neutralize_comment(cur())} *)")
@@ -352,6 +404,13 @@ class Translator:
         ops = a.operands
         sym = self.prog.symbols.get(ops[0].raw, "") if ops else ""
         symc = f"  (* {neutralize_comment(sym)} *)" if sym else ""
+        before: list[str] = []
+        if is_pulse_form(a) and a.op not in (Op.BMOV, Op.FMOV, Op.TO,
+                                             Op.FROM):
+            trig = self._local_fb(f"rtS{a.step}", "R_TRIG",
+                                  f"{source_mnemonic(a)} pulse execution "
+                                  f"(step {a.step})")
+            before, cond = [f"{trig}(CLK := {cond});"], f"{trig}.Q"
 
         def guarded(stmt: str) -> str:
             if cond == "TRUE":
@@ -400,37 +459,33 @@ class Translator:
                                   f"(step {a.step})")
             return [f"{trig}(CLK := {cond});  (* {fb} *)",
                     f"{tgt} := {trig}.Q;{symc}"]
-        if a.op in (Op.MOV, Op.DMOV) and len(ops) >= 2:
+        if a.op in _PAIR_OPS:
+            stmt = self._pair_statement(a)
+            if stmt is None:
+                return untranslated("32-bit register pair is not a plain "
+                                    "D/R address")
+            return before + [guarded(stmt)]
+        if a.op is Op.MOV:
             dst = self.word_target(ops[1])
+            rhs = self.word(ops[0])
+        elif a.op in _ADD_SUB:
+            # + S D means D := D + S; + S1 S2 D means D := S1 + S2
+            s1, s2 = (ops[0], ops[1]) if len(ops) > 2 else (ops[1], ops[0])
+            dst = self.word_target(ops[-1])
+            right = self.word(s2)
+            if right.startswith("-"):
+                right = f"({right})"
+            rhs = f"{self.word(s1)} {a.op.value} {right}"
+        elif a.op in _INCDEC:
+            dst = self.word_target(ops[0])
+            sgn = "+" if a.op in (Op.INC, Op.INCP) else "-"
+            rhs = f"{self.word(ops[0])} {sgn} 1"
+        else:
+            dst = rhs = None
+        if rhs is not None:
             if not dst:
                 return untranslated("destination has no direct ST target")
-            return [guarded(f"{dst} := {self.word(ops[0])};")]
-        if a.op in _ARITH3 and len(ops) >= 2:
-            sym_op = a.op.value.lstrip("D")
-            if len(ops) >= 3:
-                s1, s2, dd = ops[0], ops[1], ops[2]
-            else:                          # two-operand form: D op S -> D
-                s1, s2, dd = ops[1], ops[0], ops[1]
-            dst = self.word_target(dd)
-            if not dst:
-                return untranslated("destination has no direct ST target")
-            return [guarded(f"{dst} := {self.word(s1)} {sym_op} "
-                            f"{self.word(s2)};")]
-        if a.op in _INCDEC and ops:
-            sgn = "-" if a.op in (Op.DSUB, Op.DEC, Op.DECP) else "+"
-            if a.op in (Op.INC, Op.DEC, Op.INCP, Op.DECP):
-                dd, expr_l, expr_r = ops[-1], ops[-1], None
-            elif len(ops) >= 3:
-                dd, expr_l, expr_r = ops[2], ops[0], ops[1]
-            elif len(ops) == 2:
-                dd, expr_l, expr_r = ops[1], ops[1], ops[0]
-            else:
-                return untranslated("operand count")
-            dst = self.word_target(dd)
-            if not dst:
-                return untranslated("destination has no direct ST target")
-            rhs = self.word(expr_r) if expr_r is not None else "1"
-            return [guarded(f"{dst} := {self.word(expr_l)} {sgn} {rhs};")]
+            return before + [guarded(f"{dst} := {rhs};")]
         if a.op in (Op.BMOV, Op.FMOV):
             args = " ".join(o.raw for o in ops)
             return [f"(* TODO block op {a.op.value} {args} - rewrite as array "
@@ -453,12 +508,53 @@ class Translator:
             return ["(* END of source program *)"]
         return untranslated("no translation rule")
 
+    def _pair_statement(self, a: Instruction) -> Optional[str]:
+        """32-bit results. Operands are read into a DINT first, because the
+        destination pair may overlap a source."""
+        op, ops = a.op, a.operands
+        name = f"diS{a.step}"
+        wide = op not in (Op.MUL, Op.DIV)
+        words = [d for d in (ops if wide else ops[-1:])
+                 if d.dclass not in (DeviceClass.CONST, DeviceClass.HCONST)]
+        if any(next_word(d) is None for d in words):
+            return None
+        val = self._dint_pair if wide else self._dint
+        if op is Op.DMOV:
+            v = self._temp(name, a)
+            return f"{v} := {val(ops[0])}; {self._store_pair(ops[1], v)}"
+        if op in (Op.DADD, Op.DSUB):
+            s1, s2 = (ops[0], ops[1]) if len(ops) > 2 else (ops[1], ops[0])
+            v = self._temp(name, a)
+            return (f"{v} := {val(s1)} {op.value[1:]} {val(s2)}; "
+                    f"{self._store_pair(ops[-1], v)}")
+        if op is Op.MUL:
+            v = self._temp(name, a)
+            return (f"{v} := {val(ops[0])} * {val(ops[1])}; "
+                    f"{self._store_pair(ops[2], v)}")
+        q, r = self._temp(f"{name}Q", a), self._temp(f"{name}R", a)
+        calc = (f"{q} := {val(ops[0])} / {val(ops[1])}; "
+                f"{r} := {val(ops[0])} MOD {val(ops[1])}; ")
+        if op is Op.DIV:
+            return (calc + f"{self.word_target(ops[2])} := DINT_TO_INT({q}); "
+                    f"{self.word_target(next_word(ops[2]))} := "
+                    f"DINT_TO_INT({r});")
+        rem = next_word(ops[2], 2)
+        if rem is None:
+            return None
+        return calc + f"{self._store_pair(ops[2], q)} " \
+            f"{self._store_pair(rem, r)}"
+
 
 # ---------------------------------------------------------------- headers
+
+PROGRAM_CODES = ("H11-COVERAGE-UNKNOWN", "H9-SYMBOL-CONFLICT")
+
 
 def flags_by_step(flags: dict | None) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = {}
     for f in (flags or {}).get("flags", []):
+        if f["code"] in PROGRAM_CODES:
+            continue              # not about the instruction at step 0
         out.setdefault(f["step"], []).append(f)
     return out
 
@@ -474,24 +570,12 @@ def network_header(rung: Rung, by_step: dict[int, list[dict]]) -> list[str]:
     return hdr
 
 
-def safety_banner(flags: dict | None) -> str:
-    summary = (flags or {}).get("summary", {})
-    if not summary.get("safety_boundary"):
-        return ""
-    cats = ", ".join(summary.get("safety_categories", []))
-    return (
-        "(* #############################################################\n"
-        "   ##  SAFETY BOUNDARY HIT - DO NOT USE THIS OUTPUT FOR SAFETY ##\n"
-        f"   ##  Detected safety-instrumented function(s): {cats}\n"
-        "   ##  These rungs carry TODO [H11-SAFETY-BOUNDARY] markers.\n"
-        "   ##  This code is STANDARD-PLC ONLY. Safety functions must be\n"
-        "   ##  engineered in a CERTIFIED toolchain (ABB AC500-S / PROFIsafe)\n"
-        "   ##  under IEC 61508/61511 - NOT mechanically translated here.\n"
-        "   ############################################################# *)\n")
-
-
 def draft_header(title: str, prog: Program, target: Target,
-                 timer_base_ms: int) -> str:
+                 timer_base_ms: int, flags: dict) -> str:
+    general = Counter(f["code"] for f in flags["flags"]
+                      if f["code"] in PROGRAM_CODES)
+    notes = "".join(f"   - {n}x {code}: see plc_flag_semantics\n"
+                    for code, n in sorted(general.items()))
     return (
         "(* =============================================================\n"
         f"   {title} - DRAFT auto-conversion, {prog.source_dialect} -> "
@@ -499,7 +583,7 @@ def draft_header(title: str, prog: Program, target: Target,
         f"   Target profile: {target.id} ({target.ide})\n"
         f"   Generated by {GENERATOR}. NOT commissioning-ready:\n"
         "   every TODO [Hx] marker requires an engineering decision.\n"
-        "   NOT for safety-instrumented functions / SIL-rated loops.\n"
+        f"   {DISCLAIMER}\n"
         "   ASSUMPTIONS - verify against the MELSEC PLC parameters:\n"
         f"   - timer base {timer_base_ms} ms for every T device (high-speed"
         " timer ranges not modelled)\n"
@@ -507,6 +591,9 @@ def draft_header(title: str, prog: Program, target: Target,
         " for M/D/T/C are not modelled)\n"
         f"   - CTU preset/value type {target.ctu_pv_type}; first-scan flag"
         " re-arms on reset/power-up, not on STOP->RUN\n"
+        "   - edge and pulse instructions fire in the first scan if their"
+        " condition is already TRUE\n"
+        + notes +
         "   ============================================================= *)\n")
 
 
@@ -533,7 +620,12 @@ def emit_st(prog: Program, flags: dict | None = None,
             naming: str = "legacy", timer_base_ms: int = 100) -> str:
     """Single-POU draft (all variables local to one PROGRAM). For real
     projects use emitters/project.py, which splits I/O and memory into
-    GVLs and large programs into several POUs."""
+    GVLs and large programs into several POUs.
+
+    `flags` is accepted for compatibility and ignored: the findings are
+    recomputed so a caller cannot emit past the gate (EmissionRefused)."""
+    validate_iec_identifier(pou_name, "pou_name")
+    flags = require_emittable(prog, pou_name)
     tgt = get_target(target, for_emit=True)
     tr = Translator(prog, tgt, naming=naming, timer_base_ms=timer_base_ms)
     by_step = flags_by_step(flags)
@@ -558,6 +650,5 @@ def emit_st(prog: Program, flags: dict | None = None,
         + var_block("VAR", plain)
         + var_block(f"VAR {tgt.retain_keyword}", of("retain"))
     )
-    return (safety_banner(flags) + draft_header(pou_name, prog, tgt,
-                                                timer_base_ms)
+    return (draft_header(pou_name, prog, tgt, timer_base_ms, flags)
             + decl_txt + "\n" + "\n".join(body) + "\nEND_PROGRAM\n")

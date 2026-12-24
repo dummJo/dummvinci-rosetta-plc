@@ -6,9 +6,9 @@ import xml.etree.ElementTree as ET
 from _util import ROOT, run_module, sample, skip
 
 from plc_mcp.parsers.melsec import parse_melsec_il
-from plc_mcp.analysis.semantics import flag_semantics
+from plc_mcp.analysis.semantics import EmissionRefused, flag_semantics
 from plc_mcp.emitters.st import emit_st
-from plc_mcp.emitters.plcopen import emit_plcopen_xml, XSD_PATH
+from plc_mcp.emitters.plcopen import _strip_comments, emit_plcopen_xml, XSD_PATH
 from plc_mcp.emitters.project import ProjectOptions, emit_project
 from plc_mcp.targets import TARGETS, get_target, list_targets
 
@@ -20,7 +20,7 @@ CODESYS_FAMILY = ("abb_ac500_v3", "codesys_v35", "beckhoff_twincat3",
 
 
 def _gold(name="CENTRIFUGAL1"):
-    return parse_melsec_il(sample("centrifugal_excerpt.il"), name=name)
+    return parse_melsec_il(sample("process_excerpt.il"), name=name)
 
 
 def _proj(progs=None, **kw):
@@ -62,7 +62,7 @@ def test_library_manifest_per_target():
     assert "Standard" in req("codesys_v35")
     assert "Tc2_Standard" in req("beckhoff_twincat3")
     m = _proj(target="abb_ac500_v3").libraries
-    assert set(m["fb_types_used"]) == {"TON", "CTU"}   # golden sample
+    assert set(m["fb_types_used"]) == {"TON", "CTU", "R_TRIG"}
     blk = parse_melsec_il(sample("stack_blocks.il"), name="BLK")
     m2 = _proj([blk], target="abb_ac500_v3").libraries
     assert {"TON", "CTU", "R_TRIG", "F_TRIG"} <= set(m2["fb_types_used"])
@@ -217,16 +217,16 @@ def test_project_output_is_deterministic():
     assert a.st_files() == b.st_files()
 
 
-def test_safety_banner_in_every_pou_of_a_safety_program():
+def test_one_safety_program_withholds_the_whole_project():
     crane = parse_melsec_il(sample("marine_crane_safety_excerpt.il"),
                             name="CRANE")
-    pr = _proj([crane], target="abb_ac500_v3", max_networks_per_pou=2)
-    assert pr.safety_boundary
-    for name, text in pr.st_files().items():
-        if name.startswith("PRG_"):
-            assert "SAFETY BOUNDARY HIT" in text, name
-    assert "TODO [H11-SAFETY-BOUNDARY" in "".join(pr.st_files().values())
-    assert "SAFETY BOUNDARY HIT" in pr.plcopen_xml()
+    for progs in ([crane], [_gold(), crane]):
+        try:
+            _proj(progs, target="abb_ac500_v3", max_networks_per_pou=2)
+        except EmissionRefused as e:
+            assert "SAFETY BOUNDARY HIT" in str(e)
+        else:
+            raise AssertionError("project emitted past the safety boundary")
 
 
 def test_blark_parses_every_project_file():
@@ -235,9 +235,14 @@ def test_blark_parses_every_project_file():
     except ImportError:
         skip("blark not installed (pip install -e .[dev])")
     progs = [_gold(), parse_melsec_il(sample("stack_blocks.il"), name="BLK")]
+    seen = set()      # targets share most files; parse each code text once
     for t in CODESYS_FAMILY + ("generic_plcopen",):
         for name, text in _proj(progs, target=t,
                                 max_networks_per_pou=3).st_files().items():
+            code = _strip_comments(text)[0]
+            if code in seen:
+                continue
+            seen.add(code)
             res = parse_source_code(text)
             assert res.exception is None, (t, name, res.exception)
 

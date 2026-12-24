@@ -24,12 +24,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
+from ..analysis.semantics import require_emittable
 from ..branding import GENERATOR
 from ..ir import Op, Program, Rung
 from ..targets import DEFAULT_TARGET, Target, get_target
 from .plcopen import GvlSpec, PouSpec, build_project_xml
 from .st import (Translator, VarDecl, draft_header, flags_by_step,
-                 network_header, safety_banner, sanitize_ident, sorted_decls,
+                 network_header, sanitize_ident, sorted_decls,
                  var_block)
 
 _ROLE_OF_KIND = {"input": "io", "output": "io", "mem": "mem", "fb": "mem",
@@ -169,7 +170,7 @@ def segment_rungs(rungs: list[Rung], max_networks: int) -> list[list[Rung]]:
     return chunks
 
 
-def _program_ids(progs: list[Program]) -> list[str]:
+def program_ids(progs: list[Program]) -> list[str]:
     ids = []
     for i, p in enumerate(progs):
         pid = sanitize_ident(p.name, max_len=24) or f"P{i + 1}"
@@ -190,14 +191,15 @@ def emit_project(items: list[tuple[Program, dict]],
     if not items:
         raise ValueError("no programs to emit")
     progs = [p for p, _ in items]
-    pids = _program_ids(progs)
+    pids = program_ids(progs)
     multi = len(items) > 1
     pous: list[Pou] = []
     gvls: list[Gvl] = []
     summaries: dict = {}
     fb_types: set[str] = set()
 
-    for (prog, flags), pid in zip(items, pids):
+    for (prog, _), pid in zip(items, pids):
+        flags = require_emittable(prog, pid, opt.project_name)
         stem = f"GVL_{pid}_" if multi else "GVL_"
         gname = {"io": f"{stem}IO", "mem": f"{stem}MEM",
                  "retain": f"{stem}RETAIN"}
@@ -209,7 +211,6 @@ def emit_project(items: list[tuple[Program, dict]],
                         timer_base_ms=opt.timer_base_ms,
                         qualify=qualify if tgt.qualified_access else None)
         by_step = flags_by_step(flags)
-        banner = safety_banner(flags)
         chunks = segment_rungs(prog.rungs, opt.max_networks_per_pou)
         width = max(2, len(str(len(chunks))))
         single = len(chunks) == 1
@@ -238,8 +239,8 @@ def emit_project(items: list[tuple[Program, dict]],
                 lines.append(end_of_scan())
             seg_pous.append(Pou(
                 name=name, kind="main" if single else "segment", program=pid,
-                header=banner + draft_header(name, prog, tgt,
-                                             opt.timer_base_ms),
+                header=draft_header(name, prog, tgt, opt.timer_base_ms,
+                                    flags),
                 statements="\n".join(lines), locals=sorted_decls(
                     tr.locals.values()), externals=externals(),
                 steps=[r.start_step for r in rungs]))
@@ -252,8 +253,8 @@ def emit_project(items: list[tuple[Program, dict]],
                      + end_of_scan())
             pous.append(Pou(
                 name=f"PRG_{pid}", kind="main", program=pid,
-                header=banner + draft_header(f"PRG_{pid}", prog, tgt,
-                                             opt.timer_base_ms),
+                header=draft_header(f"PRG_{pid}", prog, tgt,
+                                    opt.timer_base_ms, flags),
                 statements=stmts, externals=externals(), calls=calls))
 
         by_role: dict[str, list[VarDecl]] = {"io": [], "mem": [], "retain": []}
@@ -268,7 +269,7 @@ def emit_project(items: list[tuple[Program, dict]],
                 retain_kw=tgt.retain_keyword if role == "retain" else "",
                 qualified_only=tgt.qualified_access, io_alloc=tgt.io_alloc))
         fb_types |= tr.fb_types
-        s = (flags or {}).get("summary", {})
+        s = flags["summary"]
         summaries[pid] = {
             "source_name": prog.name,
             "BLOCKER": s.get("BLOCKER", 0), "MAJOR": s.get("MAJOR", 0),

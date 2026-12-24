@@ -8,7 +8,7 @@
   "programs": [
     {
       "id": "CENTRIFUGAL1",
-      "source": "centrifugal_excerpt.il",
+      "source": "process_excerpt.il",
       "dialect": "melsec_a",
       "symbols": "centrifugal_comments.csv"
     },

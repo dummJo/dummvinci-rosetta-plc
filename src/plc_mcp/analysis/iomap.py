@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..ir import Program, DeviceClass
+from ..ir import Device, DeviceClass, Program
 from .xref import build_xref
 
 DEFAULT_PROFILE = {
@@ -54,19 +54,65 @@ def _in_ranges(n: int, ranges) -> bool:
     return any(lo <= n <= hi for lo, hi in ranges)
 
 
-def map_io(prog: Program, profile: dict | None = None) -> dict[str, Any]:
+def _checked_profile(profile: dict | None) -> dict:
+    """Defaults plus overrides; structure only, no ratings are guessed."""
+    if profile is not None and not isinstance(profile, dict):
+        raise ValueError("I/O profile must be a JSON object")
+    unknown = sorted(set(profile or {}) - set(DEFAULT_PROFILE))
+    if unknown:
+        raise ValueError(f"unknown I/O profile keys {unknown}; allowed: "
+                         f"{sorted(DEFAULT_PROFILE)}")
     p = {**DEFAULT_PROFILE, **(profile or {})}
-    # tuples arrive as lists from JSON profiles
-    p["relay_y_ranges"] = [tuple(r) for r in p["relay_y_ranges"]]
+    names: set[str] = set()
+    for key in ("di_modules", "do_dc_modules", "do_relay_modules"):
+        if not isinstance(p[key], list):
+            raise ValueError(f"{key} must be a list of modules")
+        for m in p[key]:
+            if (not isinstance(m, dict) or not isinstance(m.get("name"), str)
+                    or not m["name"].strip()
+                    or type(m.get("channels")) is not int
+                    or m["channels"] < 0):
+                raise ValueError(f"{key} entries need a name and a "
+                                 f"channel count of 0 or more, found {m!r}")
+            if m["name"] in names:
+                raise ValueError(f"I/O module {m['name']!r} is listed twice")
+            names.add(m["name"])
+    ranges = p["relay_y_ranges"]
+    if not isinstance(ranges, (list, tuple)) or any(
+            not isinstance(r, (list, tuple)) or len(r) != 2
+            or any(type(v) is not int for v in r) or not 0 <= r[0] <= r[1]
+            for r in ranges):
+        raise ValueError("relay_y_ranges must be [low, high] integer pairs")
+    p["relay_y_ranges"] = [tuple(r) for r in ranges]
+    return p
+
+
+def map_io(prog: Program, profile: dict | None = None) -> dict[str, Any]:
+    p = _checked_profile(profile)
     xref = build_xref(prog)
-    xs = sorted((d for d in xref["devices"]
-                 if d.startswith("X") and not d.startswith("XX")),
-                key=lambda d: int(d[1:], 16))
-    ys = sorted((d for d in xref["devices"] if d.startswith("Y")),
-                key=lambda d: int(d[1:], 16))
+    parsed = [Device.parse(d, prog.source_dialect) for d in xref["devices"]]
+
+    def points(dclass: DeviceClass) -> list[str]:
+        return [d.raw for d in sorted(
+            (d for d in parsed if d.dclass is dclass and not d.indexed),
+            key=lambda d: d.number)]
+
+    xs, ys = points(DeviceClass.INPUT), points(DeviceClass.OUTPUT)
+    odd = [d.raw for d in parsed if d.raw.startswith(("X", "Y"))
+           and d.raw not in xs and d.raw not in ys]
 
     mapping: list[dict[str, Any]] = []
     warnings: list[str] = []
+
+    for dev in odd:
+        mapping.append({"legacy": dev,
+                        "symbol": xref["devices"][dev]["symbol"],
+                        "direction": "UNKNOWN", "module": "UNMAPPED",
+                        "channel": -1, "iec_var": "",
+                        "note": "not a plain X/Y address; map by hand"})
+    if odd:
+        warnings.append(f"{len(odd)} X/Y operand(s) are not plain "
+                        f"addresses: {', '.join(odd)}")
 
     # inputs
     di_slots = [(m["name"], ch) for m in p["di_modules"]

@@ -70,7 +70,7 @@ def test_build_bundle_layout_and_manifest_hashes():
 
 
 def test_per_program_io_profile_removes_overlap_warning():
-    progs = [{"id": "P1", "source": "centrifugal_excerpt.il",
+    progs = [{"id": "P1", "source": "process_excerpt.il",
               "io_profile": {"di_modules": [{"name": "DI524_A",
                                              "channels": 32}]}},
              {"id": "P2", "source": "stack_blocks.il",
@@ -173,6 +173,24 @@ def test_cli_build_exit_code_on_safety_boundary():
         assert "SAFETY BOUNDARY HIT" in r.stdout
         out = Path(d) / "out"
         assert (out / "SAFETY_BOUNDARY.md").is_file()
+        assert (out / "EMISSION_REFUSED.md").is_file()
+        assert (out / "analysis/CRANE/report.md").is_file()
+        assert not (out / "plcopen").exists() and not (out / "st").exists()
+        man = json.loads((out / "MANIFEST.json").read_text())
+        assert man["code_emitted"] is False and man["main_pous"] == []
+
+
+def test_project_name_cannot_leave_the_output_directory():
+    with tempfile.TemporaryDirectory() as d:
+        for name in ("../../escaped", "a/b", "..", ""):
+            try:
+                build_from_config(_cfg(d, project=name))
+            except BuildError as e:
+                assert "project name" in str(e)
+            else:
+                raise AssertionError(f"{name!r} accepted as a file name")
+        assert sorted(p.name for p in Path(d).iterdir()) == ["project.json"], \
+            list(Path(d).iterdir())
 
 
 def test_cli_validate_xml():
@@ -214,7 +232,8 @@ def test_server_parse_with_symbols_then_export():
     ctx = _Ctx()
     with tempfile.TemporaryDirectory() as d:
         out = json.loads(asyncio.run(server.plc_parse_melsec(server.ParseInput(
-            source=str(SAMPLES / "centrifugal_excerpt.il"), program_id="T1",
+            source=str(SAMPLES / "process_excerpt.il"), program_id="T1",
+            source_is_path=True,
             symbols_source=str(SAMPLES / "centrifugal_comments.csv")), ctx)))
         assert out["symbol_conflicts"] == 1
         progs = json.loads(asyncio.run(server.plc_list_programs(ctx)))

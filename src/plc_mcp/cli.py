@@ -43,8 +43,9 @@ def _cmd_analyze(args) -> int:
     prog = parse_melsec_il(text, name=Path(args.file).stem,
                            dialect=args.dialect)
     if args.symbols:
-        syms, _ = load_symbols(Path(args.symbols))
-        merge_symbols(prog, syms, source=args.symbols)
+        syms, stats = load_symbols(Path(args.symbols))
+        merge_symbols(prog, syms, source=args.symbols,
+                      duplicates=stats["duplicates_in_file"])
     flags = flag_semantics(prog)
     s = flags["summary"]
     if args.json:
@@ -68,10 +69,14 @@ def _cmd_build(args) -> int:
     print(f"rosetta-plc {__version__}: built '{m['project']}' for "
           f"{m['target']} -> {res.output_dir}")
     for pid, s in m["programs"].items():
-        print(f"  {pid}: {s['networks']} networks, {len(s['pous'])} POU(s), "
+        pous = f"{len(s['pous'])} POU(s), " if m["code_emitted"] else ""
+        print(f"  {pid}: {s['instructions']} instructions, {pous}"
               f"BLOCKER {s['BLOCKER']} MAJOR {s['MAJOR']} MINOR {s['MINOR']}"
               f", unknown {s['unknown_mnemonics']}")
         print(f"    verdict: {s['verdict']}")
+    if not m["code_emitted"]:
+        print("  NO CODE EMITTED: see EMISSION_REFUSED.md")
+        return res.exit_code
     print(f"  task POUs: {', '.join(m['main_pous'])}")
     print("  next: follow IMPORT.md; the IDE is the compile authority")
     return res.exit_code

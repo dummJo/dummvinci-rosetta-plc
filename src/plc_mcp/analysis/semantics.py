@@ -17,13 +17,22 @@ This encodes the lessons of the Tsukishima dossier (Section 4):
                                            translation path, redesign.
   H7  CJ conditional jumps              -> restructure as conditional calls.
   H8  Multiple OUT coils on one device  -> scan-order dependency risk.
-  H9  Unknown mnemonics                 -> parser gap or exotic instruction.
+  H9  Unknown or damaged source         -> parser gap, exotic instruction,
+                                           truncated line, missing operand,
+                                           broken LD/ANB/MPS stack.
   H10 RST on wide ranges / FMOV K0      -> bulk memory wipe, guard carefully.
   H12 Wide results / register pairs     -> 16-bit * writes a 32-bit product
                                            to Dn:Dn+1, / writes the remainder
-                                           to Dn+1, 32-bit ops (D+, DMOV, D*,
-                                           LDD= ...) use pairs. The draft is
-                                           16-bit: aliasing must be decided.
+                                           to Dn+1, 32-bit ops (D+, DMOV,
+                                           LDD= ...) use pairs. The draft
+                                           writes both words; other uses of
+                                           the upper word need review.
+  H13 Pulse-execution forms (MOVP ...)  -> run once per OFF->ON edge; the
+                                           draft uses one R_TRIG per
+                                           instruction, first-scan behaviour
+                                           must be confirmed.
+  H14 T200-T255 on A series             -> 10 ms time base by default, not
+                                           100 ms: a factor of ten.
   H11 SAFETY-RELATED function           -> OUT OF SCOPE. Not a translation
                                             problem: safety-instrumented
                                             functions belong in a certified
@@ -38,15 +47,23 @@ emergency-stop, overload/load-moment, anti-two-block, guard interlock, watchdog
 or any safety-instrumented function, H11 fires as a BLOCKER and hands the work
 off to a certified path (e.g. ABB AC500-S + SM560-S / PROFIsafe). Detection is
 deliberately conservative — it flags for a human, it never clears.
+
+Emission gate: require_emittable() refuses code when H11 fired, or when the
+source itself is damaged (REFUSE_CODES) so that any ST would be a guess. All
+other findings leave the draft available with TODO markers. The analysis
+tools and the report always work, so the engineer can see why.
 """
 from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from importlib.resources import files
 from typing import Any
 
-from ..ir import Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS
+from ..ir import (Program, Op, DeviceClass, CONTACT_OPS, CMP_OPS,
+                  implied_words, instruction_error, is_pulse_form,
+                  source_mnemonic)
 from .xref import build_xref
 
 SEVERITY = {"BLOCKER": 3, "MAJOR": 2, "MINOR": 1}
@@ -66,11 +83,17 @@ _SAFETY_RX = [(re.compile(p, re.IGNORECASE), cat) for p, cat in _SAFETY_PATTERNS
 
 
 def _safety_category(*texts: str) -> str | None:
+    """First safety category any text matches. Each text is screened as
+    written and again with word separators normalised, because \\b does not
+    see a word start inside EMERGENCY_STOP, GuardDoor or full-width text."""
     for text in texts:
         if not text:
             continue
+        folded = unicodedata.normalize("NFKC", text)
+        spaced = re.sub(r"[_\-]+", " ", folded)
+        split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", spaced)
         for rx, cat in _SAFETY_RX:
-            if rx.search(text):
+            if any(rx.search(t) for t in (text, folded, spaced, split)):
                 return cat
     return None
 
@@ -81,69 +104,194 @@ def _flag(code: str, severity: str, step: int, detail: str,
             "detail": detail, "required_action": action}
 
 
-_WORD_REGS = (DeviceClass.DATA, DeviceClass.FILE)
-_WIDE_DEST = {Op.MUL: 2, Op.DIV: 2, Op.DMUL: 2, Op.DDIV: 2,
-              Op.DADD: -1, Op.DSUB: -1, Op.DMOV: 1}
-_WIDE_ACTION = ("Decide the width: declare the pair as one DINT (LINT for "
-                "D* products) and check every independent use of the upper "
-                "word elsewhere (aliasing). The draft declares 16-bit INT and "
-                "truncates.")
+class EmissionRefused(ValueError):
+    """Code emission stopped by the gate. `codes` lists the findings."""
+
+    def __init__(self, message: str, codes: list[str]):
+        super().__init__(message)
+        self.codes = codes
 
 
-def _pair(d, offset: int = 1) -> str:
-    # D/R prefix + next word number (index modifier V is not part of it)
-    return f"{d.dclass.value}{d.number + offset}"
+# Findings that make any generated ST a guess about what the source said.
+REFUSE_CODES = ("H9-EMPTY-PROGRAM", "H9-UNPARSED-LINE",
+                "H9-MALFORMED-INSTRUCTION", "H9-INVALID-CONDITION-STACK")
+
+_SAFETY_REFUSAL = (
+    "SAFETY BOUNDARY HIT [H11-SAFETY-BOUNDARY]: code emission refused. "
+    "Engineer the safety function in a CERTIFIED IEC 61508/61511 toolchain "
+    "(e.g. ABB AC500-S / PROFIsafe). For the standard remainder, export the "
+    "non-safety networks separately and run them again.")
+
+
+def refusal(flags: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """(message, codes) when these findings forbid emission, else None."""
+    summary = flags["summary"]
+    if summary["safety_boundary"]:
+        nets = summary["safety_networks"]
+        where = f" Networks at step {', '.join(map(str, nets))}." if nets \
+            else ""
+        return (_SAFETY_REFUSAL + where, ["H11-SAFETY-BOUNDARY"])
+    hits = [f for f in flags["flags"] if f["code"] in REFUSE_CODES]
+    if not hits:
+        return None
+    first = "; ".join(f"{f['code']} step {f['step']}: {f['detail']}"
+                      for f in hits[:3])
+    more = f" (+{len(hits) - 3} more)" if len(hits) > 3 else ""
+    return (f"Code emission refused: the source export is damaged or "
+            f"incomplete. {first}{more}",
+            sorted({f["code"] for f in hits}))
+
+
+def require_emittable(prog: Program, *names: str) -> dict[str, Any]:
+    """Findings for prog, or EmissionRefused. Always recomputed: flags
+    passed in by a caller must not be able to open the gate."""
+    flags = flag_semantics(prog)
+    stop = refusal(flags)
+    if stop:
+        raise EmissionRefused(*stop)
+    reject_safety_text("", *names)
+    return flags
+
+
+# Our own header line; everything else in the text is screened.
+DISCLAIMER = "NOT for safety-instrumented functions / SIL-rated loops."
+
+
+def reject_safety_text(text: str, *names: str) -> None:
+    """H11 for code and object names that did not come through the parser
+    (plc_emit_plcopen_xml and plc_emit_scl accept any ST)."""
+    screened = text.replace(DISCLAIMER, "")
+    if "SAFETY-BOUNDARY" in text or _safety_category(screened, *names):
+        raise EmissionRefused(_SAFETY_REFUSAL, ["H11-SAFETY-BOUNDARY"])
+
+
+def _condition_errors(prog: Program) -> list[tuple[int, str]]:
+    """Networks whose LD/ANB/ORB/MPS sequence has no single condition."""
+    errors: list[tuple[int, str]] = []
+    unconditional = (Op.END, Op.MCR, Op.NOP, Op.RET, Op.UNKNOWN)
+    for rung in prog.rungs:
+        depth, saved, acted = 0, 0, False
+        for instr in rung.instructions:
+            op, name = instr.op, source_mnemonic(instr)
+            if op in (Op.LD, Op.LDI, Op.LDP, Op.LDF) or (
+                    op in CMP_OPS and name.startswith("LD")):
+                depth += 1
+            elif op in CONTACT_OPS or op in CMP_OPS:
+                if not depth:
+                    errors.append((instr.step, f"{name} without a preceding "
+                                               "LD"))
+            elif op in (Op.ANB, Op.ORB):
+                if depth < 2:
+                    errors.append((instr.step, f"{name} needs two LD blocks"))
+                else:
+                    depth -= 1
+            elif op is Op.MPS:
+                if not depth:
+                    errors.append((instr.step, "MPS without a condition"))
+                saved += 1
+            elif op in (Op.MRD, Op.MPP):
+                if not saved:
+                    errors.append((instr.step, f"{name} without MPS"))
+                saved -= op is Op.MPP and saved > 0
+                depth = max(depth, 1)
+            elif op in unconditional:
+                acted = acted or op is not Op.NOP
+            else:
+                acted = True
+                if depth != 1:
+                    errors.append((instr.step, f"{name} has {depth} open LD "
+                                               "blocks, expected 1"))
+        if saved:
+            errors.append((rung.start_step, "MPS not closed by MPP"))
+        if depth and not acted:
+            errors.append((rung.start_step, "condition without an output "
+                                            "instruction"))
+    return errors
+
+
+# Default timer allocation: T0-T199 100 ms, T200-T255 10 ms. ACPU/QCPU-A
+# Programming Manual (Fundamentals), IB(NA)-66249, "Timer T". [VERIFY] page.
+_FAST_TIMERS = range(200, 256)
+
+_NO_DESCRIPTION = (DeviceClass.CONST, DeviceClass.HCONST, DeviceClass.NEST,
+                   DeviceClass.POINTER, DeviceClass.UNKNOWN)
+_WIDE_ACTION = ("Check every independent use of the upper word elsewhere "
+                "(aliasing), then decide whether to redeclare the pair as "
+                "one DINT.")
 
 
 def _wide_result(instr) -> str | None:
-    """Detail text if this instruction reads/writes more than the 16-bit
-    word the draft declares, else None."""
-    op, ops = instr.op, instr.operands
-    if op in CMP_OPS:
-        parts = instr.raw.split()
-        form = parts[1].upper() if len(parts) > 1 else ""
-        if form.startswith(("LDD", "ANDD", "ORD")):
-            regs = [d for d in ops if d.dclass in _WORD_REGS]
-            if regs:
-                return ("32-bit compare " + form + " on " + ", ".join(
-                    f"{d.raw}:{_pair(d)}" for d in regs) + ".")
+    """Detail text if the instruction touches words its operand list does
+    not name, else None."""
+    reads, writes = implied_words(instr)
+    if not reads and not writes:
         return None
-    if op not in _WIDE_DEST or not ops:
-        return None
-    idx = _WIDE_DEST[op]
-    if op in (Op.MUL, Op.DIV, Op.DMUL, Op.DDIV) and len(ops) < 3:
-        idx = -1
-    try:
-        dest = ops[idx]
-    except IndexError:
-        return None
-    if dest.dclass not in _WORD_REGS or dest.number is None:
-        return None
-    lo, hi = dest.raw, _pair(dest)
-    if op is Op.MUL:
-        return (f"16-bit * stores a 32-bit product in {lo}:{hi}; the draft "
-                f"keeps only {lo}.")
-    if op is Op.DIV:
-        return (f"16-bit / stores the quotient in {lo} and the remainder in "
-                f"{hi}; the draft drops the remainder.")
-    if op is Op.DMUL:
-        return (f"32-bit D* stores a 64-bit product in {lo}..{_pair(dest, 3)}"
-                f"; the draft keeps 16 bits.")
-    if op is Op.DDIV:
-        return (f"32-bit D/ stores quotient {lo}:{hi} and remainder "
-                f"{_pair(dest, 2)}:{_pair(dest, 3)}; the draft keeps 16 bits.")
-    return (f"32-bit {op.value} operates on the pair {lo}:{hi}; the draft "
-            f"declares {lo} as 16-bit INT.")
+    name = source_mnemonic(instr)
+    words = ", ".join(dict.fromkeys(d.raw for d in reads + writes))
+    if instr.op is Op.DMUL:
+        return (f"{name} stores a 64-bit product; it also uses {words}. The "
+                f"draft does not translate it.")
+    if instr.op is Op.DIV:
+        return f"{name} stores the remainder in {words}."
+    if instr.op is Op.MUL:
+        return f"{name} stores the upper half of the product in {words}."
+    return f"{name} works on register pairs; it also uses {words}."
+
+
+_H11_ACTION = (
+    "STOP. Do not mechanically translate this function. Route it to a "
+    "CERTIFIED functional-safety toolchain (e.g. ABB AC500-S + "
+    "SM560-S / PROFIsafe) under the IEC 61508/61511 safety lifecycle "
+    "(V-model, FMEDA, independent assessment). The SIL rating is a "
+    "property of the whole loop, not of this code. For marine/offshore "
+    "cranes also satisfy the classification-society rules (DNV / ABS / "
+    "Lloyd's / BV) for the lifting appliance.")
 
 
 def flag_semantics(prog: Program) -> dict[str, Any]:
     flags: list[dict[str, Any]] = []
     mc_stack: list[tuple[int, str]] = []
 
+    if not any(True for _ in prog.all_instructions()):
+        flags.append(_flag(
+            "H9-EMPTY-PROGRAM", "BLOCKER", 0,
+            "No instruction was parsed from the source.",
+            "Provide the numbered instruction-list export."))
+    for line in prog.meta.get("unparsed_lines", []):
+        flags.append(_flag(
+            "H9-UNPARSED-LINE", "BLOCKER", 0,
+            f"Source line {line['line']} was not understood: {line['text']}",
+            "Compare with the original export and correct the line. No "
+            "source line may be dropped."))
+    for c in prog.meta.get("symbol_conflicts", []):
+        flags.append(_flag(
+            "H9-SYMBOL-CONFLICT", "MAJOR", 0,
+            f"{c['device']} is described as {c['kept']!r} and as "
+            f"{c['external']!r} ({c['source']}).",
+            "Decide which description is right; the first one is used."))
+    for step, why in _condition_errors(prog):
+        flags.append(_flag(
+            "H9-INVALID-CONDITION-STACK", "BLOCKER", step, why + ".",
+            "Restore the complete network from the vendor export. A missing "
+            "condition is never guessed."))
+
     for rung in prog.rungs:
         contact_specials = []
         for instr in rung.instructions:
             op = instr.op
+            error = instruction_error(instr)
+            if error:
+                flags.append(_flag(
+                    "H9-MALFORMED-INSTRUCTION", "BLOCKER", instr.step,
+                    f"{error} ({instr.raw}).",
+                    "Correct the instruction against the vendor export."))
+            if is_pulse_form(instr):
+                flags.append(_flag(
+                    "H13-PULSE-EXECUTION", "MINOR", instr.step,
+                    f"{source_mnemonic(instr)} runs once per OFF->ON edge "
+                    f"of its condition.",
+                    "Confirm the behaviour when the condition is already ON "
+                    "at the first scan after RUN."))
 
             if op in CONTACT_OPS:
                 for d in instr.operands:
@@ -158,11 +306,22 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                     elif d.special:
                         contact_specials.append((instr.step, d))
 
-            if op in (Op.CMP_EQ, Op.CMP_NE, Op.CMP_GT, Op.CMP_LT,
-                      Op.CMP_GE, Op.CMP_LE):
-                pass  # fine — maps to ST comparison
-
             for d in instr.operands:
+                if d.dclass is DeviceClass.UNKNOWN and op is not Op.UNKNOWN:
+                    flags.append(_flag(
+                        "H9-UNKNOWN-OPERAND", "BLOCKER", instr.step,
+                        f"Operand {d.raw} is not a supported device "
+                        f"({instr.raw}).",
+                        "Convert this instruction by hand; digit-specified "
+                        "bits (K4M0), link and buffer devices have no "
+                        "mechanical equivalent here."))
+                if d.dclass is DeviceClass.SPECIAL and not d.special:
+                    flags.append(_flag(
+                        "H2-UNSUPPORTED-SPECIAL", "BLOCKER", instr.step,
+                        f"System device {d.raw} ({instr.raw}).",
+                        "Look the device up in the CPU's special relay / "
+                        "register list and use the target's own system "
+                        "function. It is not ordinary memory."))
                 if d.dclass == DeviceClass.ACCUM:
                     flags.append(_flag(
                         "H3-ACCUMULATOR", "MAJOR", instr.step,
@@ -227,6 +386,18 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
                     "Confirm which retained banks this wipes and guard the "
                     "trigger condition explicitly."))
 
+            if (op is Op.OUT and prog.source_dialect == "melsec_a"
+                    and instr.operands
+                    and instr.operands[0].dclass is DeviceClass.TIMER
+                    and (instr.operands[0].number or 0) in _FAST_TIMERS):
+                flags.append(_flag(
+                    "H14-TIMER-BASE", "MAJOR", instr.step,
+                    f"{instr.operands[0].raw} is in the range the A series "
+                    f"assigns to 10 ms timers by default.",
+                    "Read the timer setting in the PLC parameters and "
+                    "correct PT: the draft uses one time base for every T "
+                    "device."))
+
             wide = _wide_result(instr)
             if wide:
                 flags.append(_flag("H12-WIDE-RESULT", "MAJOR", instr.step,
@@ -259,29 +430,58 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
             "Merge into one assignment with OR of both conditions, or "
             "verify intentional last-write-wins behavior."))
 
-    # H11 safety boundary — scan every USED device against safety patterns.
+    # H11 safety boundary. Every operand is screened, including those of
+    # unknown instructions, which the xref cannot classify.
     safety_categories: set[str] = set()
-    for dev, info in xref["devices"].items():
-        cat = _safety_category(info.get("symbol", ""), dev)
+    safety_networks: set[int] = set()
+    other_names: dict[str, list[str]] = {}
+    for c in prog.meta.get("symbol_conflicts", []):
+        other_names.setdefault(c["device"], []).append(c["external"])
+    used: dict[str, int] = {}
+    networks: dict[str, set[int]] = {}
+    describable: set[str] = set()   # devices a comment export can name
+    for rung in prog.rungs:
+        for instr in rung.instructions:
+            for d in instr.operands:
+                used[d.raw] = min(used.get(d.raw, instr.step), instr.step)
+                networks.setdefault(d.raw, set()).add(rung.start_step)
+                if d.dclass not in _NO_DESCRIPTION and not d.special:
+                    describable.add(d.raw)
+    unnamed = sum(1 for dev in describable if not prog.symbols.get(dev))
+    for dev, first in sorted(used.items(), key=lambda kv: (kv[1], kv[0])):
+        sym = prog.symbols.get(dev, "")
+        cat = _safety_category(sym, dev, *other_names.get(dev, []))
         if not cat:
             continue
         safety_categories.add(cat)
-        steps = list(info.get("reads", [])) + \
-            [w["step"] for w in info.get("writes", [])]
-        first = min(steps) if steps else 0
-        sym = info.get("symbol", "")
+        safety_networks |= networks[dev]
         flags.append(_flag(
             "H11-SAFETY-BOUNDARY", "BLOCKER", first,
             f"{dev}{' (' + sym + ')' if sym else ''} matches a "
             f"safety-instrumented pattern [{cat}]. Safety functions are OUT "
-            f"OF SCOPE for mechanical translation.",
-            "STOP. Do not mechanically translate this function. Route it to a "
-            "CERTIFIED functional-safety toolchain (e.g. ABB AC500-S + "
-            "SM560-S / PROFIsafe) under the IEC 61508/61511 safety lifecycle "
-            "(V-model, FMEDA, independent assessment). The SIL rating is a "
-            "property of the whole loop, not of this code. For marine/offshore "
-            "cranes also satisfy the classification-society rules (DNV / ABS / "
-            "Lloyd's / BV) for the lifting appliance."))
+            f"OF SCOPE for mechanical translation.", _H11_ACTION))
+    texts = [(r.start_step, r.comment) for r in prog.rungs if r.comment]
+    commented = set(texts)
+    texts += [(0, ln["text"]) for ln in prog.meta.get("unparsed_lines", [])]
+    for step, text in texts + [(0, prog.name)]:
+        cat = _safety_category(text)
+        if not cat:
+            continue
+        safety_categories.add(cat)
+        if (step, text) in commented:
+            safety_networks.add(step)
+        flags.append(_flag(
+            "H11-SAFETY-BOUNDARY", "BLOCKER", step,
+            f"Comment or program name {text!r} matches a "
+            f"safety-instrumented pattern [{cat}].", _H11_ACTION))
+    if unnamed:
+        flags.append(_flag(
+            "H11-COVERAGE-UNKNOWN", "MAJOR", 0,
+            f"{unnamed} of {len(describable)} devices have no description. H11 "
+            f"screens text, so it cannot recognise a function nobody named.",
+            "Load the device-comment export, or have the site engineer "
+            "confirm which devices belong to safety functions. No H11 flag "
+            "is not a clearance."))
 
     flags.sort(key=lambda f: (-SEVERITY[f["severity"]], f["step"]))
     counts = {s: sum(1 for f in flags if f["severity"] == s) for s in SEVERITY}
@@ -292,21 +492,22 @@ def flag_semantics(prog: Program) -> dict[str, Any]:
             f"SAFETY BOUNDARY HIT — {n_safety} safety-related function(s) "
             f"detected {sorted(safety_categories)}. These are OUT OF SCOPE: "
             f"hand them to a certified safety toolchain (IEC 61508/61511). "
-            f"Do NOT emit or trust generated code for them. "
-            + ("Also resolve the remaining BLOCKER items before emitting "
-               "final code for the non-safety remainder."
-               if counts["BLOCKER"] > n_safety else
-               "Non-safety remainder may proceed as draft after review."))
+            f"Code emission is refused; export the non-safety networks "
+            f"separately and run them again.")
     elif counts["BLOCKER"]:
         verdict = ("BLOCKED — resolve BLOCKER items before emitting final "
                    "code")
     else:
         verdict = "OK to emit draft code; review MAJOR items"
+    if unnamed and not safety_hit:
+        verdict += ". H11 SCREENING INCOMPLETE — not cleared for safety"
     return {
         "summary": {
             "total": len(flags), **counts,
             "safety_boundary": safety_hit,
             "safety_categories": sorted(safety_categories),
+            "safety_networks": sorted(safety_networks),
+            "safety_screening_limited": bool(unnamed),
             "verdict": verdict,
         },
         "flags": flags,

@@ -26,7 +26,7 @@ from typing import Union
 
 from ..ir import Program
 
-_DEVICE_RX = re.compile(r"^[A-Z]{1,2}[0-9A-F]+$")
+_DEVICE_RX = re.compile(r"^[A-Z]{1,2}[0-9A-F]+$")   # incl. SM, SD, ZR
 
 
 def decode_bytes(data: bytes) -> tuple[str, str]:
@@ -50,11 +50,13 @@ def _fields(line: str) -> list[str]:
     return line.strip().split(None, 1)
 
 
-def load_symbols(source: Union[str, Path]) -> tuple[dict[str, str], dict]:
-    """Load device comments from a file path or from raw text."""
-    if isinstance(source, Path) or (
+def load_symbols(source: Union[str, Path], as_text: bool = False
+                 ) -> tuple[dict[str, str], dict]:
+    """Load device comments from a file path or from raw text. `as_text`
+    turns off path detection (server: a client must opt in to file reads)."""
+    if not as_text and (isinstance(source, Path) or (
             isinstance(source, str) and "\n" not in source
-            and len(source) < 1024 and Path(source).is_file()):
+            and len(source) < 1024 and Path(source).is_file())):
         text, encoding = read_text_file(source)
     else:
         text, encoding = str(source), "text"
@@ -69,15 +71,16 @@ def load_symbols(source: Union[str, Path]) -> tuple[dict[str, str], dict]:
         if not _DEVICE_RX.match(dev) or not comment:
             skipped += 1
             continue
-        if dev in symbols and symbols[dev] != comment:
-            duplicates.append(dev)
-        symbols[dev] = comment
+        if symbols.setdefault(dev, comment) != comment:
+            duplicates.append({"device": dev, "kept": symbols[dev],
+                               "external": comment})
     return symbols, {"loaded": len(symbols), "skipped_rows": skipped,
                      "encoding": encoding, "duplicates_in_file": duplicates}
 
 
 def merge_symbols(prog: Program, symbols: dict[str, str],
-                  source: str = "external") -> list[dict]:
+                  source: str = "external", duplicates=()) -> list[dict]:
+    """`duplicates` is stats["duplicates_in_file"] from load_symbols."""
     conflicts = prog.meta.setdefault("symbol_conflicts", [])
     new = []
     for dev, comment in symbols.items():
@@ -89,5 +92,9 @@ def merge_symbols(prog: Program, symbols: dict[str, str],
                  "source": source}
             conflicts.append(c)
             new.append(c)
+    for d in duplicates:
+        c = {**d, "source": source}
+        conflicts.append(c)
+        new.append(c)
     prog.meta.setdefault("symbol_sources", []).append(source)
     return new

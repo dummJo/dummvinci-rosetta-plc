@@ -110,16 +110,20 @@ def test_h12_wide_result_flagged_not_hidden():
     assert any(x["step"] == 93 and "D23" in x["detail"] for x in h12), h12
     assert all(x["severity"] == "MAJOR" for x in h12)
     st = _st()
-    assert "IF M54 THEN D22 := D20 * D21; END_IF;" in st
+    # 32-bit product, both words stored
+    assert ("IF M54 THEN diS93 := INT_TO_DINT(D20) * INT_TO_DINT(D21); "
+            "D22 := WORD_TO_INT(DWORD_TO_WORD(DINT_TO_DWORD(diS93))); "
+            "D23 := WORD_TO_INT(DWORD_TO_WORD(SHR(DINT_TO_DWORD(diS93), "
+            "16))); END_IF;") in st
     assert "TODO [H12-WIDE-RESULT" in st
     # 32-bit increment in the golden sample is flagged too
-    gold = parse_melsec_il(sample("centrifugal_excerpt.il"))
+    gold = parse_melsec_il(sample("process_excerpt.il"))
     assert any(x["code"] == "H12-WIDE-RESULT" and x["step"] == 2452
                for x in flag_semantics(gold)["flags"])
 
 
 def test_generic_target_ctu_preset_is_int():
-    gold = parse_melsec_il(sample("centrifugal_excerpt.il"))
+    gold = parse_melsec_il(sample("process_excerpt.il"))
     st = emit_st(gold, flag_semantics(gold), target="generic_plcopen")
     assert "PV := D279" in st
     st_cds = emit_st(gold, flag_semantics(gold), target="abb_ac500_v3")
@@ -127,8 +131,7 @@ def test_generic_target_ctu_preset_is_int():
 
 
 def test_emitted_code_has_no_nested_comments():
-    for name in ("stack_blocks.il", "centrifugal_excerpt.il",
-                 "marine_crane_safety_excerpt.il"):
+    for name in ("stack_blocks.il", "process_excerpt.il"):
         p = parse_melsec_il(sample(name))
         st = emit_st(p, flag_semantics(p))
         assert comment_depth(st) <= 1, name
@@ -152,8 +155,7 @@ def test_blark_parses_single_pou_output():
         from blark import parse_source_code
     except ImportError:
         skip("blark not installed (pip install -e .[dev])")
-    for name in ("stack_blocks.il", "centrifugal_excerpt.il",
-                 "marine_crane_safety_excerpt.il"):
+    for name in ("stack_blocks.il", "process_excerpt.il"):
         for target in ("abb_ac500_v3", "beckhoff_twincat3", "generic_plcopen"):
             p = parse_melsec_il(sample(name))
             res = parse_source_code(emit_st(p, flag_semantics(p),

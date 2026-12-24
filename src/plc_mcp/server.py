@@ -30,7 +30,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, ConfigDict
 from mcp.types import ToolAnnotations
@@ -46,12 +46,12 @@ except ModuleNotFoundError as e:  # mcp 1.x; any other import failure is real
 
 from .branding import TRADEMARK
 from .engineering import EngineeringError, Project, build_project
-from .ir import Program, Rung, Instruction, Device, Op
+from .ir import Program
 from .parsers.melsec import parse_melsec_il
-from .parsers.symbols import load_symbols, merge_symbols
+from .parsers.symbols import load_symbols, merge_symbols, read_text_file
 from .analysis.xref import build_xref
 from .analysis.semantics import flag_semantics
-from .analysis.iomap import map_io, DEFAULT_PROFILE
+from .analysis.iomap import map_io
 from .analysis.report import generate_report
 from .emitters.st import emit_st
 from .emitters.plcopen import emit_plcopen_xml, emit_scl, lint_st
@@ -63,6 +63,18 @@ mcp = MCPServer("dummvinci-rosetta-plc")
 
 # In-memory program store so tools can chain without re-passing megabytes.
 _STORE: dict[str, Program] = {}
+
+
+MAX_SOURCE = 8_000_000    # characters; the largest export we parse in one go
+
+
+def _read_source(path: str) -> str:
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise ValueError(f"source_is_path is set but {path!r} is not a file")
+    if p.stat().st_size > MAX_SOURCE:
+        raise ValueError(f"{path!r} is larger than {MAX_SOURCE} bytes")
+    return read_text_file(p)[0]
 
 
 def _read_only(title: str) -> ToolAnnotations:
@@ -116,20 +128,6 @@ async def plc_build_engineering_project(project: Project,
         return build_project(project)
 
 
-def _program_from_json(data: dict) -> Program:
-    prog = Program(name=data["name"], source_dialect=data["source_dialect"],
-                   symbols=data.get("symbols", {}), meta=data.get("meta", {}))
-    for r in data["rungs"]:
-        rung = Rung(start_step=r["start_step"], comment=r.get("comment", ""))
-        for i in r["instructions"]:
-            rung.instructions.append(Instruction(
-                step=i["step"], op=Op(i["op"]),
-                operands=[Device.parse(x) for x in i["operands"]],
-                raw=i.get("raw", "")))
-        prog.rungs.append(rung)
-    return prog
-
-
 def _get_program(program_id: str) -> Program:
     if program_id not in _STORE:
         raise ValueError(
@@ -141,16 +139,21 @@ def _get_program(program_id: str) -> Program:
 class ParseInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=False, extra="forbid")
     source: str = Field(..., description=(
-        "Either the raw MELSEC instruction-list text, OR a filesystem path "
-        "to the exported .il/.txt file. Paths are detected by existence."))
+        "The MELSEC instruction-list text itself. To read an exported "
+        ".il/.txt file instead, give its path and set source_is_path."),
+        min_length=1, max_length=MAX_SOURCE)
+    source_is_path: bool = Field(False, description=(
+        "Read 'source' (and 'symbols_source', when given) as a local file "
+        "path. UTF-8 and Shift-JIS are both accepted."))
     program_id: str = Field("MAIN", description=(
         "Identifier to store the parsed program under, for chaining "
         "(e.g. 'jmr_centrifugal_1')"), min_length=1, max_length=64)
-    dialect: str = Field("melsec_a", description=(
+    dialect: Literal["melsec_a", "melsec_q"] = Field("melsec_a", description=(
         "Source dialect: 'melsec_a' (A/AnS series) or 'melsec_q'"))
     symbols_source: Optional[str] = Field(None, description=(
         "Optional device-comment export (GX Developer/GX Works CSV/TSV, "
-        "UTF-8 or Shift-JIS) as a file path or raw text. Inline [SYMBOLS] "
+        "UTF-8 or Shift-JIS), text or path as source_is_path says. Inline "
+        "[SYMBOLS] "
         "win; disagreements are reported as symbol_conflicts."))
 
 
@@ -163,21 +166,18 @@ async def plc_parse_melsec(params: ParseInput, ctx: Context) -> str:
     inline comments, compare contacts (LD= ...), applied instructions.
     Unknown mnemonics are preserved and surfaced — never dropped."""
     async with branded_progress(ctx, "MELSEC parsing"):
-        text = params.source
-        p = Path(params.source)
-        try:
-            if len(params.source) < 512 and p.exists():
-                text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            pass
+        by_path = params.source_is_path
+        text = _read_source(params.source) if by_path else params.source
         prog = parse_melsec_il(text, name=params.program_id,
                                dialect=params.dialect)
         sym_stats = None
         if params.symbols_source:
-            syms, sym_stats = load_symbols(params.symbols_source)
+            syms, sym_stats = load_symbols(
+                _read_source(params.symbols_source) if by_path
+                else params.symbols_source, as_text=True)
             merge_symbols(prog, syms, source=(
-                params.symbols_source if sym_stats["encoding"] != "text"
-                else "inline text"))
+                params.symbols_source if by_path else "inline text"),
+                duplicates=sym_stats["duplicates_in_file"])
         _STORE[params.program_id] = prog
         return json.dumps({
             "program_id": params.program_id,
@@ -396,7 +396,7 @@ def _project_items(ids: list[str]):
 async def plc_emit_plcopen_project(params: ProjectEmitInput, ctx: Context) -> str:
     """Emit a structured PLCopen TC6 project for a CODESYS-family target:
     GVL_IO / GVL_MEM / GVL_RETAIN, one PROGRAM per segment plus a main
-    PRG calling them, typed interfaces, safety banner and TODO [Hx] markers
+    PRG calling them, typed interfaces, and TODO [Hx] markers
     preserved. Returns the XML; for large projects use plc_export_project
     so files go to disk instead of the conversation."""
     async with branded_progress(ctx, "PLCopen project emission"):
@@ -445,8 +445,10 @@ def _build_summary(res) -> str:
         "exit_code": res.exit_code, "output_dir": res.output_dir,
         "target": m["target"], "main_pous": m["main_pous"],
         "safety_boundary": m["safety_boundary"],
+        "code_emitted": m["code_emitted"], "refused": m["refused"],
         "programs": m["programs"], "files_written": len(m["outputs"]),
-        "next_steps": ["Follow IMPORT.md in the bundle",
+        "next_steps": ["Follow IMPORT.md in the bundle" if m["code_emitted"]
+                       else "Read EMISSION_REFUSED.md in the bundle",
                        "Resolve BLOCKERs in analysis/<PID>/report.md",
                        "Compile in the vendor IDE; FAT + cold I/O checkout"],
     }, indent=2)

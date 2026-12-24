@@ -25,7 +25,9 @@ from typing import Callable, Optional
 from xml.sax.saxutils import escape, quoteattr
 
 from .. import __version__
+from ..analysis.semantics import reject_safety_text
 from ..branding import GENERATOR
+from ..ir import validate_iec_identifier
 from ..targets import TC6_0200, Target, get_target
 from .st import ELEMENTARY_TYPES, VarDecl
 
@@ -267,6 +269,8 @@ def emit_plcopen_xml(st_code: str, pou_name: str = "PRG_Converted",
     become typed interface variables, only statements go into the body.
     Foreign text that is not a single PROGRAM in this tool's format is
     wrapped as a body as-is (and will need manual declarations)."""
+    validate_iec_identifier(pou_name, "pou_name")
+    reject_safety_text(st_code, pou_name, project_name)
     tgt = get_target(target, for_emit=True)
     ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     parts = split_program(st_code)
@@ -305,6 +309,8 @@ def emit_scl(st_code: str, fb_name: str = "FB_Converted") -> str:
     TON_TIME instance DBs). We emit an .scl external-source skeleton and
     flag the timer instances for TIA-side instantiation.
     """
+    validate_iec_identifier(fb_name, "fb_name")
+    reject_safety_text(st_code, fb_name)
     body = st_code
     # crude but honest transformations, each one documented in output
     body = body.replace("PROGRAM ", "FUNCTION_BLOCK ")

@@ -11,11 +11,15 @@ they need reproducible, reviewable output. A build writes:
     analysis/<PID>/report.md          engineering-review report
     libraries.json                    libraries the code needs + project pins
     IMPORT.md                         target-specific import checklist
-    SAFETY_BOUNDARY.md                only when H11 fired
+    EMISSION_REFUSED.md               instead of plcopen/, st/ and IMPORT.md
+                                      when the gate refused a program
+    SAFETY_BOUNDARY.md                additionally, when H11 fired
     MANIFEST.json                     inputs/outputs with sha256, exit code
 
-Exit codes: 0 no BLOCKER, 2 BLOCKERs present (draft emitted), 3 safety
-boundary hit (draft emitted for the standard part only), 1 error.
+Exit codes: 0 no BLOCKER, 2 BLOCKERs present (draft emitted unless
+MANIFEST.json says "code_emitted": false), 3 safety boundary hit (analysis
+only, no code), 1 error. One refused program withholds the code of the whole
+project: a consolidated project with a program missing would look complete.
 
 The writer refuses a non-empty directory that is not a previous build (no
 MANIFEST.json from this tool) unless forced, and on rebuild removes only the
@@ -28,6 +32,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,10 +41,12 @@ from typing import Optional
 from . import __version__
 from .analysis.iomap import GENERIC_PROFILE, map_io
 from .analysis.report import generate_report
-from .analysis.semantics import flag_semantics
+from .analysis.semantics import (flag_semantics, refusal,
+                                 reject_safety_text)
 from .analysis.xref import build_xref
 from .emitters.plcopen import FIXED_TIMESTAMP
-from .emitters.project import ProjectModel, ProjectOptions, emit_project
+from .emitters.project import (ProjectModel, ProjectOptions, emit_project,
+                               program_ids)
 from .ir import Program
 from .parsers.melsec import parse_melsec_il
 from .parsers.symbols import load_symbols, merge_symbols, read_text_file
@@ -53,6 +60,7 @@ CONFIG_KEYS = {"project", "target", "naming", "max_networks_per_pou",
                "timer_base_ms", "output_dir", "programs", "io_profile",
                "timestamp", "task_interval_ms", "libraries"}
 PROGRAM_KEYS = {"id", "source", "dialect", "symbols", "io_profile"}
+_PROJECT_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 LIBRARY_KEYS = {"name", "version", "purpose", "required", "vendor"}
 
 
@@ -138,7 +146,8 @@ def build_from_config(config_path, out_dir=None, force: bool = False
                 syms, stats = load_symbols(sym_path)
             except OSError as e:
                 raise BuildError(f"programs[{i}] symbols: {e}") from e
-            merge_symbols(prog, syms, source=p["symbols"])
+            merge_symbols(prog, syms, source=p["symbols"],
+                          duplicates=stats["duplicates_in_file"])
             inputs.append({"role": "symbols", "program": p["id"],
                            "path": p["symbols"],
                            "encoding": stats["encoding"],
@@ -163,11 +172,12 @@ def build_from_config(config_path, out_dir=None, force: bool = False
 
 # ----------------------------------------------------------------- outputs
 
-def _iomap_csv(io_map: dict, model: ProjectModel, pid: str) -> str:
-    gvl_io = next((g for g in model.gvls if g.program == pid
-                   and g.role == "io"), None)
+def _iomap_csv(io_map: dict, model: Optional[ProjectModel],
+               pid: str) -> str:
+    gvl_io = next((g for g in (model.gvls if model else [])
+                   if g.program == pid and g.role == "io"), None)
     names = {v.legacy: v.name for v in (gvl_io.vars if gvl_io else [])}
-    qualified = model.target.qualified_access and gvl_io is not None
+    qualified = gvl_io is not None and model.target.qualified_access
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(["legacy", "symbol", "direction", "module", "channel",
@@ -223,14 +233,23 @@ def _import_md(model: ProjectModel, libraries: list[dict],
     return "\n".join(lines)
 
 
-def _safety_md(model: ProjectModel, flags_by_pid: dict) -> str:
+def _refused_md(refused: dict[str, str]) -> str:
+    lines = ["# Code emission refused", "",
+             "This bundle holds the analysis only. No PLCopen XML and no ST "
+             "were written for any program of the project.", ""]
+    lines += [f"- **{pid}**: {why}" for pid, why in refused.items()]
+    return "\n".join(lines + [""])
+
+
+def _safety_md(flags_by_pid: dict) -> str:
     lines = ["# SAFETY BOUNDARY HIT", "",
              "Safety-instrumented functions were detected (H11). They are "
              "OUT OF SCOPE for this tool and must be engineered in a "
              "certified functional-safety toolchain (e.g. ABB AC500-S + "
-             "SM560-S / PROFIsafe) under the IEC 61508/61511 lifecycle. The "
-             "emitted code is for the standard (non-safety) part only and is "
-             "a draft. See SAFETY.md in the tool repository.", "",
+             "SM560-S / PROFIsafe) under the IEC 61508/61511 lifecycle. No "
+             "code was emitted. Export the standard (non-safety) networks "
+             "separately and build again. See SAFETY.md in the tool "
+             "repository.", "",
              "| Program | Step | Detail |", "|---|---|---|"]
     for pid, flags in flags_by_pid.items():
         for f in flags["flags"]:
@@ -239,6 +258,19 @@ def _safety_md(model: ProjectModel, flags_by_pid: dict) -> str:
                              f"{f['detail'].replace('|', '/')} |")
     lines.append("")
     return "\n".join(lines)
+
+
+def _merge_libraries(model: ProjectModel, pins: list[dict]) -> list[dict]:
+    """Target-profile libraries with the project's version pins applied."""
+    pinned = {lib["name"]: lib for lib in pins}
+    merged = []
+    for lib in model.libraries["libraries"]:
+        entry = {**lib, "version": "", "source": "target profile"}
+        if lib["name"] in pinned:
+            entry.update({k: v for k, v in pinned.pop(lib["name"]).items()
+                          if v not in ("", None)})
+        merged.append(entry)
+    return merged + list(pinned.values())
 
 
 def build_programs(programs: list[Program], *, project: str = "ptts_migration",
@@ -257,24 +289,39 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
     except ValueError as e:
         raise BuildError(str(e)) from e
     ts = _resolve_timestamp(timestamp)
+    if not _PROJECT_RX.fullmatch(project):
+        raise BuildError(f"project name {project!r} becomes a file name: use "
+                         "1 to 64 letters, digits, spaces, '_', '-' or '.', "
+                         "starting with a letter or digit")
     items = [(p, flag_semantics(p)) for p in programs]
+    model: Optional[ProjectModel] = None
+    refused: dict[str, str] = {}
     try:
-        model = emit_project(items, ProjectOptions(
-            target=tgt.id, naming=naming,
-            max_networks_per_pou=max_networks_per_pou,
-            timer_base_ms=timer_base_ms, project_name=project, timestamp=ts,
-            task_interval_ms=task_interval_ms))
+        reject_safety_text("", project)
+        pids = program_ids(programs)
+        for (_, flags), pid in zip(items, pids):
+            stop = refusal(flags)
+            if stop:
+                refused[pid] = stop[0]
+        if not refused:
+            model = emit_project(items, ProjectOptions(
+                target=tgt.id, naming=naming,
+                max_networks_per_pou=max_networks_per_pou,
+                timer_base_ms=timer_base_ms, project_name=project,
+                timestamp=ts, task_interval_ms=task_interval_ms))
     except ValueError as e:
         raise BuildError(str(e)) from e
     profile = io_profile if io_profile is not None else (
         None if tgt.id.startswith("abb_") else GENERIC_PROFILE)
 
-    files: dict[str, str] = {f"plcopen/{project}.xml": model.plcopen_xml()}
-    for name, text in model.st_files().items():
-        files[f"st/{name}"] = text
+    files: dict[str, str] = {}
+    if model:
+        files[f"plcopen/{project}.xml"] = model.plcopen_xml()
+        for name, text in model.st_files().items():
+            files[f"st/{name}"] = text
     flags_by_pid = {}
     programs_meta = {}
-    for (prog, flags), pid in zip(items, model.programs):
+    for (prog, flags), pid in zip(items, pids):
         flags_by_pid[pid] = flags
         prog_profile = prog.meta.get("io_profile", profile)
         io_map = map_io(prog, prog_profile)
@@ -294,35 +341,30 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
                 "not stamped (reproducible build; set 'timestamp' in the "
                 "project config)"))
         programs_meta[pid] = {
-            **model.summaries[pid],
+            **(model.summaries[pid] if model else {
+                "source_name": prog.name, **flags["summary"]}),
             "instructions": prog.meta.get("instruction_count", 0),
             "unknown_mnemonics": prog.meta.get("unknown_mnemonics", 0),
             "unparsed_lines": len(prog.meta.get("unparsed_lines", [])),
             "symbols_loaded": len(prog.symbols),
             "symbol_conflicts": len(prog.meta.get("symbol_conflicts", [])),
         }
-    proj_libs = _project_libraries(libraries)
-    pinned = {lib["name"]: lib for lib in proj_libs}
-    all_libs = []
-    for lib in model.libraries["libraries"]:
-        entry = {**lib, "version": "", "source": "target profile"}
-        if lib["name"] in pinned:
-            entry.update({k: v for k, v in pinned.pop(lib["name"]).items()
-                          if v not in ("", None)})
-        all_libs.append(entry)
-    all_libs += list(pinned.values())
-    files["libraries.json"] = json.dumps(
-        {**model.libraries, "libraries": all_libs}, indent=2,
-        ensure_ascii=False) + "\n"
-    shared_io = len(programs) > 1 and not all(
-        "io_profile" in p.meta for p in programs)
-    files["IMPORT.md"] = _import_md(model, all_libs, shared_io)
-    if model.safety_boundary:
-        files["SAFETY_BOUNDARY.md"] = _safety_md(model, flags_by_pid)
-
-    if model.safety_boundary:
+    if model:
+        all_libs = _merge_libraries(model, _project_libraries(libraries))
+        files["libraries.json"] = json.dumps(
+            {**model.libraries, "libraries": all_libs}, indent=2,
+            ensure_ascii=False) + "\n"
+        shared_io = len(programs) > 1 and not all(
+            "io_profile" in p.meta for p in programs)
+        files["IMPORT.md"] = _import_md(model, all_libs, shared_io)
+    else:
+        files["EMISSION_REFUSED.md"] = _refused_md(refused)
+    safety_boundary = any(s["safety_boundary"]
+                          for s in programs_meta.values())
+    if safety_boundary:
+        files["SAFETY_BOUNDARY.md"] = _safety_md(flags_by_pid)
         code = EXIT_SAFETY
-    elif any(s["BLOCKER"] for s in model.summaries.values()):
+    elif any(s["BLOCKER"] for s in programs_meta.values()):
         code = EXIT_BLOCKERS
     else:
         code = EXIT_OK
@@ -337,8 +379,10 @@ def build_programs(programs: list[Program], *, project: str = "ptts_migration",
                         "profile_name", "AC500 S500 default")},
         "inputs": inputs or [],
         "programs": programs_meta,
-        "main_pous": model.main_pous,
-        "safety_boundary": model.safety_boundary,
+        "main_pous": model.main_pous if model else [],
+        "code_emitted": model is not None,
+        "refused": refused,
+        "safety_boundary": safety_boundary,
         "exit_code": code,
     }
     out = Path(output_dir).resolve()

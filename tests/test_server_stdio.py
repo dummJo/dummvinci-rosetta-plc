@@ -112,6 +112,7 @@ def test_stdio_tool_calls_share_program_store():
         s.send("notifications/initialized", notify=True)
         out = json.loads(s.call("plc_parse_melsec", {"params": {
             "source": str(SAMPLES / "centrifugal_excerpt.il"),
+            "source_is_path": True,
             "program_id": "STDIO1"}}))
         assert out["program_id"] == "STDIO1"
         assert out["summary"]["instruction_count"] > 0
@@ -124,6 +125,15 @@ def test_stdio_tool_calls_share_program_store():
         bad = s.send("tools/call", {"name": "plc_parse_melsec", "arguments": {
             "params": {"source": "LD X0", "program_id": ""}}})
         assert bad.get("isError") is True, bad
+        # expected refusals keep their reason on both SDK lines
+        for name, params, reason in (
+                ("plc_emit_st", {"program_id": "STDIO1"},
+                 "SAFETY BOUNDARY HIT"),
+                ("plc_emit_st", {"program_id": "NOPE"}, "not found")):
+            res = s.send("tools/call", {"name": name,
+                                        "arguments": {"params": params}})
+            assert res.get("isError") is True, res
+            assert reason in res["content"][0]["text"], res
     _run_session(body)
 
 

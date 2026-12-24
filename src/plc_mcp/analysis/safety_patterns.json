@@ -1,6 +1,6 @@
 [
   [
-    "\\b(EMERGENCY|E[\\s\\-]?STOP|ESTOP|EMG|ESD)\\b",
+    "\\b(EMERGENCY|EMERGENCY[\\s\\-]*STOP|E[\\s\\-]?STOP|ESTOP|EMG|ESD|DARURAT)\\b",
     "emergency-stop"
   ],
   [
@@ -18,5 +18,17 @@
   [
     "\\b(WATCH\\s*DOG|WATCHDOG|WDT)\\b",
     "watchdog"
+  ],
+  [
+    "(非常停止|緊急停止|非常釦|非停|ﾋｼﾞｮｳﾃｲｼ)",
+    "emergency-stop"
+  ],
+  [
+    "(安全|過負荷|過荷重|過巻|過速|インターロック|ｲﾝﾀｰﾛｯｸ|ライトカーテン|ウォッチドッグ|ウオッチドッグ)",
+    "safety-function"
+  ],
+  [
+    "\\b(PENGAMAN|KESELAMATAN|BEBAN\\s*LEBIH)\\b",
+    "safety-function"
   ]
 ]
