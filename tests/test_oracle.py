@@ -75,6 +75,8 @@ def st_name(tok: str, scl: bool = False) -> tuple[str, str | None]:
     kind, n = canon(tok)
     tok = f"{n:X}" if kind in "XY" else str(n)
     tok = kind + ("" if tok[0].isdigit() else "0") + tok
+    if scl and kind == "T":
+        return f"t{tok}_Q", None
     if scl and kind in "MLDR":
         return {"D": "i", "R": "i"}.get(kind, "x") + tok, None
     return {"X": (f"xDI_{tok}", None), "Y": (f"xDO_{tok}", None),
@@ -140,11 +142,11 @@ def show(column) -> str:
 
 def watched(il: str) -> list[str]:
     """Everything the program names except inputs and accumulators. The
-    contact of a counter no OUT drives is constant OFF and SCL does not
+    contact of a T or C no OUT drives is constant OFF and SCL does not
     declare it, so it is left out."""
     driven = {ops[0] for _, mn, ops in read_list(il) if mn == "OUT"}
     return [t for t in devices(il) if canon(t)[0] not in "XA"
-            and (canon(t)[0] != "C" or t in driven)]
+            and (canon(t)[0] not in "TC" or t in driven)]
 
 
 def explain(il, stim, watch, st, quirks=tuple(QUIRKS)):

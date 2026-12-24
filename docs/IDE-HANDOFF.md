@@ -93,6 +93,7 @@ The text avoids everything we found to differ between releases:
 |---|---|
 | Exports up to V14 SP1 write `OriginalPartName`, from V15 `InstructionName`. Before V15, a source with a pinned instruction version changed the whole program to that version ([V15 readme](https://cache.industry.siemens.com/dl/files/566/109752566/att_937283/v1/ReadMe_STEP7_WinCC_V15_enUS.pdf), p. 47) | Names no instruction version. `TON_TIME` uses the version set in the project |
 | `R_TRIG` and `F_TRIG` exist on S7-1200 from firmware V4.0 (S7-1200 Easy Book, 03/2014) | Stores the last scan in a Bool |
+| Reading `Q` or `ET` of a timer instance updates the timer ([V20 help, TON](https://docs.tia.siemens.cloud/r/en-us/v20/scl-s7-1200-s7-1500/timer-operations-s7-1200-s7-1500/ton-generate-on-delay-s7-1200-s7-1500)). A timer that resets itself would lose its one-scan pulse | Copies both outputs at the call, into `tT0_Q` and `tT0_ET`, and reads only those |
 | V20 and V21.1 read Unicode sources with BOM. The Openness manuals for V15 and V16 mention ASCII only | Plain ASCII. UTF-8 with BOM only if a comment holds other characters |
 | V21.1 rules for source files ask for `//` comments | Uses `//`, except for `(*TODO [H3] ...*)` beside an accumulator, which needs your decision anyway |
 

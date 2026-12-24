@@ -27,6 +27,10 @@ Semantics and their sources:
   * SCL: every local name needs '#', and nothing else may carry one.
   * TON: timing starts at the call that sees IN rise; Q/ET change only at a
     call; all calls in one scan see the same clock value (assumption).
+  * TON_TIME (S7-1200/1500) differs twice. Reading Q or ET of the instance
+    updates them ("At an access to Q or ET", STEP 7 V20 help, "TON: Generate
+    on-delay"), and PT is taken over when IN changes, not while the timer
+    runs (same page; S7-1200 System Manual, A5E02486680-05, table 7-19).
   * VAR of a PROGRAM is static; FB inputs not named in a call keep their
     previous value.
   * Typing is strict: an implicit narrowing or signed/unsigned assignment, or
@@ -87,7 +91,7 @@ _TOK = re.compile(r"""
   | (?P<hash>\#(?=[A-Za-z_]))
   | (?P<str>"[^"]*")
   | (?P<id>[A-Za-z_]\w*)
-  | (?P<op>:=|<>|<=|>=|[-+*/=<>();,.:])
+  | (?P<op>:=|=>|<>|<=|>=|[-+*/=<>();,.:])
 """, re.VERBOSE)
 
 
@@ -207,6 +211,19 @@ class TON(FB):
             io["ET"].v = min(et, io["PT"].v)
 
 
+class S7Ton(TON):
+    def call(self):
+        io = self.io
+        if self.start is not None and io["IN"].v:
+            io["PT"].v = self.pt
+        self.pt = io["PT"].v
+        super().call()
+
+    def access(self):
+        if self.start is not None:
+            super().call()
+
+
 class CTU(FB):
     OUTPUTS = {"Q": "BOOL"}
 
@@ -250,7 +267,7 @@ class F_TRIG(R_TRIG):
         self.io["Q"].v, self.m = not clk and not self.m, not clk
 
 
-_FBS = {"TON": TON, "TON_TIME": TON, "CTU": CTU, "R_TRIG": R_TRIG,
+_FBS = {"TON": TON, "TON_TIME": S7Ton, "CTU": CTU, "R_TRIG": R_TRIG,
         "F_TRIG": F_TRIG}
 
 
@@ -490,23 +507,33 @@ class _Parser:
 
     def fb_call(self, name, fb):
         self.expect("op", "(")
-        args = []
+        args, outs = [], []
         while not self.accept("op", ")"):
             if args:
                 self.expect("op", ",")
             pin = self.expect("id").upper()
+            if self.vm.scl and pin in fb.OUTPUTS:
+                self.expect("op", "=>")
+                name_, cell = self.path()
+                if isinstance(cell, FB) or cell.type != fb.OUTPUTS[pin]:
+                    raise StCompileError(f"{name}.{pin} => {name_}")
+                outs.append((cell, fb.io[pin]))
+                args.append((pin, None))
+                continue
             if pin not in fb.INPUTS or pin in [a[0] for a in args]:
                 raise StCompileError(f"{name}: bad input {pin}")
             self.expect("op", ":=")
             args.append((pin, self.coerce(*self.expr(), fb.INPUTS[pin],
                                           f"{name}.{pin}")))
         self.expect("op", ";")
-        sets = [(fb.io[p], fn) for p, fn in args]
+        sets = [(fb.io[p], fn) for p, fn in args if fn]
 
         def call():
             for c, v in [(c, fn()) for c, fn in sets]:
                 c.v = v
             fb.call()
+            for c, out in outs:
+                c.v = out.v
         return call
 
     def path(self):
@@ -703,7 +730,11 @@ class _Parser:
                 if src == "INT" and dst == "DWORD" and self.vm.scl:
                     return (lambda: fn() & 0xFFFF), dst, False
                 return (lambda: wrap(fn(), dst)), dst, False
+            owner = self.pou and self.pou.vars.get(
+                self.t[self.i + 1][1].upper())
             name, obj = self.path()
+            if isinstance(owner, S7Ton) and obj is not owner:
+                return (lambda: (owner.access(), obj.v)[1]), obj.type, False
             if isinstance(obj, FB):
                 raise StCompileError(f"FB instance {name} used as a value")
             return (lambda: obj.v), obj.type, False

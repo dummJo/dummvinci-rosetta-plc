@@ -70,7 +70,7 @@ def test_only_tia_instructions_are_used():
         for shift in re.findall(r"\bSH[LR]\([^,]*,[^)]*\)", code):
             assert "IN :=" in shift and "N := 16" in shift, shift
         types = set(re.findall(r"^      \w+ : (\w+)", code, re.M))
-        assert types <= {"Bool", "Int", "DInt", "TON_TIME"}, types
+        assert types <= {"Bool", "Int", "DInt", "Time", "TON_TIME"}, types
 
 
 def test_text_works_for_every_release():

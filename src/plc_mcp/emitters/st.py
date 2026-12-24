@@ -276,7 +276,7 @@ class Translator:
         if c == DeviceClass.LATCH:
             return self._ref(d, "retain", "BOOL")
         if c == DeviceClass.TIMER:
-            return f"{self._fb(d, 'TON')}.Q"
+            return self.timer_contact(d)
         if c == DeviceClass.COUNTER:
             return self.counter_contact(d)
         return self.unmapped(d)
@@ -299,13 +299,22 @@ class Translator:
             if not self.t.time_casts_in_ms:
                 return self.unmapped(d, "current value")
             # MELSEC timer current value, in timer-base units
-            return (f"DINT_TO_INT(TIME_TO_DINT({self._fb(d, 'TON')}.ET) / "
+            return (f"DINT_TO_INT(TIME_TO_DINT({self.timer_elapsed(d)}) / "
                     f"{self.base})")
         if c == DeviceClass.COUNTER:
             return self.counter_value(d)
         if c == DeviceClass.ACCUM:
             return self._acc(d)
         return self.unmapped(d, "as word")
+
+    def timer_contact(self, d: Device) -> str:
+        return f"{self._fb(d, 'TON')}.Q"
+
+    def timer_elapsed(self, d: Device) -> str:
+        return f"{self._fb(d, 'TON')}.ET"
+
+    def timer_call(self, d: Device, args: str) -> str:
+        return f"{self._fb(d, 'TON')}({args});"
 
     # OUT C counts OFF->ON changes of the counter coil, freezes at the
     # preset and keeps contact and value until RST C, which clears the coil
@@ -565,14 +574,14 @@ class Translator:
                 return [*first, f"{last}{symc}"]
             if d0.dclass == DeviceClass.TIMER:
                 pt = self._timer_pt(ops[1]) if len(ops) > 1 else "T#0ms"
-                return [f"{self._fb(d0, 'TON')}(IN := {cond}, PT := {pt});"
-                        f"{symc}"]
+                call = self.timer_call(d0, f"IN := {cond}, PT := {pt}")
+                return [f"{call}{symc}"]
             tgt = self.bit_target(d0)
             return [f"{tgt} := {cond};{symc}"] if tgt else \
                 untranslated("not a writable bit device")
         if a.op in (Op.SET, Op.RST) and d0 is not None:
             if a.op is Op.RST and d0.dclass == DeviceClass.TIMER:
-                return [guarded(f"{self._fb(d0, 'TON')}(IN := FALSE);")]
+                return [guarded(self.timer_call(d0, "IN := FALSE"))]
             if a.op is Op.RST and d0.dclass == DeviceClass.COUNTER:
                 return [guarded(self.counter_reset(d0))]
             if a.op is Op.RST:

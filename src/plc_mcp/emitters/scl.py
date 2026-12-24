@@ -17,6 +17,10 @@ STEP 7 V20/V21.1 information system):
     on-delay". No {InstructionName ...} pragma: exports before V15 call it
     OriginalPartName, and before V15 a source with a pinned instruction
     version changed the whole program to it (V15 readme, p. 47)
+  - the program reads the stored outputs tT0_Q and tT0_ET, never the
+    instance. An access to Q or ET updates the timer (same page, V20), so
+    LDI T0 / OUT T0 on the instance would reset T0 before any other network
+    sees its contact (S7-1200 System Manual, A5E02486680-05, 11/2011, p. 175)
   - edges are stored bits, not R_TRIG/F_TRIG, which an S7-1200 only has from
     firmware V4.0 (S7-1200 Easy Book, 03/2014)
   - counters are plain edge-and-count logic as on the other targets, not
@@ -49,7 +53,7 @@ BOM = "\ufeff"
 _PREFIX = {DeviceClass.INTERNAL: "x", DeviceClass.LATCH: "x",
            DeviceClass.DATA: "i", DeviceClass.FILE: "i"}
 _TIA_TYPE = {"BOOL": "Bool", "INT": "Int", "DINT": "DInt",
-             "TON": "TON_TIME"}
+             "TIME": "Time", "TON": "TON_TIME"}
 # signs this tool writes itself, in plain ASCII
 _PLAIN = str.maketrans({"\u2122": "(TM)", "\u2014": "-", "\u2013": "-",
                         "\u2192": "->", "\u2264": "<=", "\u2265": ">=",
@@ -71,6 +75,24 @@ class SclTranslator(Translator):
 
     def _local(self, name: str, iec_type: str, comment: str) -> str:
         return "#" + super()._local(name, iec_type, comment)
+
+    def _timer_out(self, d: Device, part: str, iec_type: str) -> str:
+        what = {"Q": "contact", "ET": "elapsed time"}[part]
+        name = f"{self._base_name(d)}_{part}"
+        self._declare(name, iec_type, "mem", legacy=d.raw,
+                      comment=f"{d.raw} {what}")
+        return self._q(name, "mem")
+
+    def timer_contact(self, d: Device) -> str:
+        return self._timer_out(d, "Q", "BOOL")
+
+    def timer_elapsed(self, d: Device) -> str:
+        return self._timer_out(d, "ET", "TIME")
+
+    def timer_call(self, d: Device, args: str) -> str:
+        return super().timer_call(
+            d, f"{args}, Q => {self.timer_contact(d)}, "
+               f"ET => {self.timer_elapsed(d)}")
 
     def _shift(self, fn: str, value: str) -> str:
         return f"{fn}(IN := {value}, N := 16)"
